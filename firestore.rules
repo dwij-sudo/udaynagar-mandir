@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function authorised() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/authorisedUsers/$(request.auth.uid));
+    }
+
+    match /authorisedUsers/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    match /students/{studentId} {
+      allow read, write: if authorised();
+    }
+
+    match /attendance/{dateId} {
+      allow read, write: if authorised();
+    }
+
+    match /games/{gameId} {
+      allow read, write: if authorised();
+    }
+
+    match /winners/{winnerId} {
+      allow read, write: if authorised();
+    }
+
+    match /meta/{documentId} {
+      allow read: if authorised();
+      allow write: if authorised();
+    }
+  }
+}
