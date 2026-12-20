@@ -5,7 +5,7 @@ Static mobile-first student register, attendance, games, and PDF website backed 
 ## Firebase configuration
 
 - Project: `attendance-sabha-games`
-- Hosting site: `attendance-sabha-games`
+- Hosting site: `udaynagar-mandir`
 - Firebase configuration is in `app.js`.
 - The two authorised Firebase users are:
   - `hiren@login.com`
@@ -26,7 +26,7 @@ firebase deploy --only firestore:rules,firestore:indexes
 Firebase Hosting can provide an immediate staging URL:
 
 ```powershell
-firebase deploy --only hosting
+firebase deploy --only hosting:udaynagar-mandir
 ```
 
 ## Deploy to GitHub Pages
@@ -43,6 +43,4 @@ GitHub Pages hosts only the website. Firestore remains stored in the Firebase pr
 
 Only the Hiren and Dwij Firebase Authentication UID documents in `authorisedUsers` are accepted. Authentication and Firestore rules both enforce access. Do not add an account registration page.
 
-## Backup
-
-Use the Backup & Restore page to export JSON or CSV. JSON restores only add or update matching records and never delete existing records.
+Attendance is saved to Firestore by date. After saving, choose whether to add a game winner; the downloaded PDF includes the saved attendance and, when provided, that day's game winners.

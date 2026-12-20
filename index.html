@@ -23,6 +23,7 @@
         </label>
         <p id="loginError" class="error" role="alert"></p>
         <button class="primary" type="submit">Sign In</button>
+        <button id="retryConnectionButton" class="secondary hidden" type="button">Retry connection</button>
       </form>
     </section>
 
@@ -34,14 +35,12 @@
         </div>
         <nav class="desktop-nav" aria-label="Primary navigation">
           <button data-nav="dashboard" class="nav-link active">Dashboard</button>
-          <button data-nav="students" class="nav-link">Students</button>
           <button data-nav="attendance" class="nav-link">Attendance</button>
           <button data-nav="history" class="nav-link">History</button>
           <button data-nav="games" class="nav-link">Games</button>
-          <button data-nav="backup" class="nav-link">Backup</button>
+          <button data-nav="students" class="nav-link">Students</button>
         </nav>
         <div class="topbar-actions">
-          <button id="themeButton" class="icon-button" type="button" aria-label="Toggle theme">◐</button>
           <button id="topLogoutButton" class="logout-button" type="button">Logout</button>
         </div>
       </header>
@@ -54,12 +53,10 @@
           <article class="stat-card"><span id="latestDate">Not recorded</span><small>Latest attendance date</small></article>
         </div>
         <div class="module-grid">
-          <button class="module-card" data-nav="students"><b>Student Management</b><span>Register, search and maintain students</span></button>
-          <button class="module-card" data-nav="attendance"><b>Daily Attendance</b><span>Mark and save today's attendance</span></button>
-          <button class="module-card" data-nav="history"><b>Attendance History</b><span>View, edit and reprint records</span></button>
-          <button class="module-card" data-nav="games"><b>Sabha Games & Winners</b><span>Record games and optional winners</span></button>
-          <button class="module-card" data-nav="pdf"><b>Generate Present Students PDF</b><span>Download or print a saved date</span></button>
-          <button class="module-card" data-nav="backup"><b>Backup & Restore</b><span>Export or safely import records</span></button>
+          <button class="module-card" data-nav="attendance"><b>Take Attendance</b><span>Mark present students, save, and finish the day</span></button>
+          <button class="module-card" data-nav="history"><b>Attendance History</b><span>Open past records and download their PDFs</span></button>
+          <button class="module-card" data-nav="games"><b>Sabha Games</b><span>Review or record game winners when needed</span></button>
+          <button class="module-card" data-nav="students"><b>Student Register</b><span>Search and manage the student list</span></button>
         </div>
       </main>
 
@@ -80,8 +77,7 @@
         <input id="attendanceSearch" class="search" type="search" placeholder="Search students">
         <div id="attendanceList" class="student-checklist"></div>
         <div class="bottom-actions">
-          <button id="saveAttendanceButton" class="primary">Save Attendance</button>
-          <button id="attendancePdfButton" class="secondary">Generate PDF</button>
+          <button id="saveAttendanceButton" class="primary">Save &amp; Finish Day</button>
         </div>
       </main>
 
@@ -97,48 +93,27 @@
         <div id="gamesList" class="record-list"></div>
       </main>
 
-      <main id="pdfPage" class="view-page hidden">
-        <div class="page-heading"><div><h1>Present Students PDF</h1><p>Select a saved attendance date</p></div></div>
-        <label>Attendance date <input id="pdfDate" type="date"></label>
-        <button id="generatePdfButton" class="primary wide">Download PDF</button>
-      </main>
-
-      <main id="backupPage" class="view-page hidden">
-        <div class="page-heading"><div><h1>Backup & Restore</h1><p>Firebase and GitHub Pages remain separate</p></div></div>
-        <div class="backup-card">
-          <h2>Export complete records</h2>
-          <p>Includes students, attendance, games and winners. Data remains in Firebase independently of this website repository.</p>
-          <div class="button-row"><button id="exportJsonButton" class="secondary">Export JSON</button><button id="exportCsvButton" class="secondary">Export CSV</button></div>
-        </div>
-        <div class="backup-card">
-          <h2>Restore backup</h2>
-          <p>Restore only adds or updates matching records. It never silently deletes existing records.</p>
-          <input id="restoreFile" type="file" accept=".json,application/json">
-          <button id="restoreButton" class="danger secondary">Validate & Restore</button>
-        </div>
-      </main>
-
       <nav class="bottom-nav">
         <button data-nav="dashboard">Home</button>
-        <button data-nav="students">Students</button>
         <button data-nav="attendance">Attendance</button>
         <button data-nav="history">History</button>
-        <button id="logoutButton" type="button">Logout</button>
+        <button data-nav="games">Games</button>
+        <button data-nav="students">Students</button>
       </nav>
     </section>
   </div>
 
   <dialog id="studentDialog">
-    <form id="studentForm" method="dialog">
+    <form id="studentForm">
       <h2 id="studentDialogTitle">Add Student</h2>
       <label>Roll number <input id="studentRoll" type="number" min="1" required></label>
       <label>Student name <input id="studentName" required></label>
-      <div class="button-row"><button value="cancel" class="secondary">Cancel</button><button id="saveStudentButton" value="save" class="primary">Save</button></div>
+      <div class="button-row"><button id="cancelStudentButton" class="secondary" type="button">Cancel</button><button id="saveStudentButton" class="primary" type="submit">Save</button></div>
     </form>
   </dialog>
 
   <dialog id="gameDialog">
-    <form id="gameForm" method="dialog">
+    <form id="gameForm">
       <h2 id="gameDialogTitle">Add Game</h2>
       <label>Game name <input id="gameName" required></label>
       <label>Game date <input id="gameDate" type="date" required></label>
@@ -146,13 +121,24 @@
       <label>Remarks <textarea id="gameRemarks" rows="3" placeholder="Optional"></textarea></label>
       <label>Search winners <input id="winnerSearch" type="search" placeholder="Search student names"></label>
       <div id="winnerList" class="student-checklist"></div>
-      <div class="button-row"><button value="cancel" class="secondary">Cancel</button><button id="saveGameButton" value="save" class="primary">Save</button></div>
+      <div class="button-row"><button id="cancelGameButton" class="secondary" type="button">Cancel</button><button id="saveGameButton" class="primary" type="submit">Save</button></div>
     </form>
   </dialog>
 
   <dialog id="detailsDialog">
     <div class="dialog-content"><h2 id="detailsTitle"></h2><div id="detailsBody"></div><button id="closeDetailsButton" class="secondary wide">Close</button></div>
   </dialog>
+  <dialog id="finishDayDialog">
+    <div class="dialog-content">
+      <h2>Attendance saved</h2>
+      <p>Would you like to add a game and its winner before downloading today's PDF?</p>
+      <div class="button-row">
+        <button id="finishWithoutWinnerButton" class="secondary" type="button">No, attendance only</button>
+        <button id="addWinnerButton" class="primary" type="button">Yes, add game &amp; winner</button>
+      </div>
+    </div>
+  </dialog>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
