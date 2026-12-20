@@ -490,14 +490,7 @@
     const [year, month, day] = date.split("-").map(Number);
     const localDate = new Date(year, month - 1, day, 12);
     const displayDate = localDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-    const utcDate = new Date(Date.UTC(year, month - 1, day));
-    const weekday = (utcDate.getUTCDay() + 6) % 7;
-    utcDate.setUTCDate(utcDate.getUTCDate() - weekday + 3);
-    const firstThursday = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 4));
-    const firstWeekday = (firstThursday.getUTCDay() + 6) % 7;
-    firstThursday.setUTCDate(firstThursday.getUTCDate() - firstWeekday + 3);
-    const week = 1 + Math.round((utcDate - firstThursday) / 604800000);
-    return `Bal Sabha — ${displayDate} (Week ${week})`;
+    return `Bal Sabha — ${displayDate}`;
   }
 
   function formatSessionDate(date) {
