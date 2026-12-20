@@ -120,11 +120,11 @@
       $("loginView").classList.add("hidden");
       $("mainView").classList.remove("hidden");
       $("welcomeText").textContent = "Welcome, " + displayName();
-      await seedStudents();
-      startListeners();
       $("attendanceDate").value = today();
-      await loadAttendanceDate(today());
       showView("dashboard");
+      startListeners();
+      seedStudents().catch(error => reportError("Could not initialize the student register", error));
+      loadAttendanceDate(today()).catch(error => reportError("Could not load today's attendance", error));
     } catch (error) {
       initializingUid = null;
       if (error.code === "permission-denied") {
