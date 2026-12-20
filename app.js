@@ -230,19 +230,29 @@
   $("saveGameRecordsButton").addEventListener("click", () => {
     saveGameRecords().catch(error => reportError("Could not save game records", error));
   });
+  function setLoginPending(pending, message = "", buttonLabel = "Please wait…") {
+    const button = $("loginSubmitButton");
+    button.disabled = pending;
+    button.textContent = pending ? buttonLabel : "Sign In";
+    button.classList.toggle("is-loading", pending);
+    $("loginStatus").textContent = message;
+  }
+
   $("retryConnectionButton").addEventListener("click", () => window.location.reload());
   $("loginForm").addEventListener("submit", async event => {
     event.preventDefault();
     $("loginError").textContent = "";
-    $("loginSubmitButton").disabled = true;
+    $("retryConnectionButton").classList.add("hidden");
+    setLoginPending(true, "Signing in to your account…", "Signing in…");
     try {
       await auth.signInWithEmailAndPassword($("loginEmail").value.trim(), $("loginPassword").value);
     } catch (error) {
       $("loginError").textContent = error.code === "auth/invalid-credential"
         ? "Incorrect email or password."
-        : error.message;
-    } finally {
-      $("loginSubmitButton").disabled = false;
+        : error.code === "auth/network-request-failed"
+          ? "Could not connect. Check your internet and try again."
+          : error.message;
+      setLoginPending(false);
     }
   });
   $("topLogoutButton").addEventListener("click", () => {
@@ -265,6 +275,7 @@
       loadedCollections.clear();
       $("loginView").classList.remove("hidden");
       $("mainView").classList.add("hidden");
+      setLoginPending(false);
       unsubscribe.forEach(stop => stop());
       unsubscribe = [];
       $("syncStatus").textContent = "Signed out";
@@ -278,6 +289,7 @@
     if (initializingUid === user.uid) return;
     initializingUid = user.uid;
     $("loginError").textContent = "";
+    setLoginPending(true, "Checking access to the shared register…", "Checking access…");
     $("retryConnectionButton").classList.add("hidden");
     $("syncStatus").textContent = "Verifying access…";
     $("syncStatus").classList.add("inactive");
@@ -286,6 +298,7 @@
       if (!allowed) {
         await auth.signOut();
         $("loginError").textContent = "This account is not authorised.";
+        setLoginPending(false);
         return;
       }
       currentUser = user;
@@ -295,6 +308,7 @@
       $("overviewDateSelect").value = today();
       $("loginView").classList.add("hidden");
       $("mainView").classList.remove("hidden");
+      setLoginPending(false);
       showView("dashboard");
       startListeners();
       seedStudents().catch(error => reportError("Could not initialize the student register", error));
@@ -304,11 +318,13 @@
       if (error.code === "permission-denied") {
         await auth.signOut();
         $("loginError").textContent = "This account is not authorised to access this register.";
+        setLoginPending(false);
       } else {
         $("loginError").textContent = "Could not connect to the register. Check your internet and retry.";
         $("retryConnectionButton").classList.remove("hidden");
         $("syncStatus").textContent = "Connection required";
         $("syncStatus").classList.add("inactive");
+        setLoginPending(false);
         console.error("Session initialization failed", error);
       }
     }
