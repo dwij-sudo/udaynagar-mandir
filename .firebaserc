@@ -1,5 +1,18 @@
 {
   "projects": {
     "default": "attendance-sabha-games"
-  }
+  },
+  "targets": {
+    "attendance-sabha-games": {
+      "hosting": {
+        "udaynagar-mandir": [
+          "udaynagar-mandir"
+        ],
+        "attendance-sabha": [
+          "attendance-sabha-games"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }
