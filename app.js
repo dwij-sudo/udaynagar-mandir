@@ -222,7 +222,7 @@
   });
 
   $("studentForm").addEventListener("submit", async event => {
-    event.preventEvent || event.preventDefault();
+    event.preventDefault();
     if (event.submitter?.value !== "save") return;
     const rollNumber = Number($("studentRoll").value);
     const name = $("studentName").value.trim();
@@ -445,7 +445,7 @@
   }
 
   $("gameForm").addEventListener("submit", async event => {
-    event.preventEvent || event.preventDefault();
+    event.preventDefault();
     if (event.submitter?.value !== "save") return;
     const name = $("gameName").value.trim();
     const date = $("gameDate").value;
