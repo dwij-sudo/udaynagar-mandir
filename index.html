@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#174f7e">
+  <title>Udaynagar Mandir BalSabha</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <section id="loginView" class="login-view">
+      <form id="loginForm" class="login-card">
+        <div class="brand-mark">UB</div>
+        <h1>Udaynagar Mandir BalSabha</h1>
+        <p class="muted">Student Register & Sabha Games</p>
+        <label>Email
+          <input id="loginEmail" type="email" autocomplete="username" required>
+        </label>
+        <label>Password
+          <input id="loginPassword" type="password" autocomplete="current-password" required>
+        </label>
+        <p id="loginError" class="error" role="alert"></p>
+        <button class="primary" type="submit">Sign In</button>
+      </form>
+    </section>
+
+    <section id="mainView" class="hidden">
+      <header class="topbar">
+        <div>
+          <strong>Udaynagar Mandir BalSabha</strong>
+          <span id="syncStatus" class="sync-status">Checking sync...</span>
+        </div>
+        <button id="themeButton" class="icon-button" type="button" aria-label="Toggle theme">◐</button>
+      </header>
+
+      <main id="dashboard" class="view-page">
+        <p id="welcomeText" class="welcome"></p>
+        <div class="stats-grid">
+          <article class="stat-card"><span id="studentCount">0</span><small>Registered students</small></article>
+          <article class="stat-card"><span id="latestCount">—</span><small>Latest present count</small></article>
+          <article class="stat-card"><span id="latestDate">Not recorded</span><small>Latest attendance date</small></article>
+        </div>
+        <div class="module-grid">
+          <button class="module-card" data-nav="students"><b>Student Management</b><span>Register, search and maintain students</span></button>
+          <button class="module-card" data-nav="attendance"><b>Daily Attendance</b><span>Mark and save today's attendance</span></button>
+          <button class="module-card" data-nav="history"><b>Attendance History</b><span>View, edit and reprint records</span></button>
+          <button class="module-card" data-nav="games"><b>Sabha Games & Winners</b><span>Record games and optional winners</span></button>
+          <button class="module-card" data-nav="pdf"><b>Generate Present Students PDF</b><span>Download or print a saved date</span></button>
+          <button class="module-card" data-nav="backup"><b>Backup & Restore</b><span>Export or safely import records</span></button>
+        </div>
+      </main>
+
+      <main id="studentsPage" class="view-page hidden">
+        <div class="page-heading"><div><h1>Student Management</h1><p id="studentsTotal">0 students</p></div><button class="primary" id="addStudentButton">Add Student</button></div>
+        <input id="studentSearch" class="search" type="search" placeholder="Search name or roll number">
+        <div class="table-wrap"><table><thead><tr><th>Roll</th><th>Name</th><th>Actions</th></tr></thead><tbody id="studentRows"></tbody></table></div>
+      </main>
+
+      <main id="attendancePage" class="view-page hidden">
+        <div class="page-heading"><div><h1>Daily Attendance</h1><p id="attendanceStatus">Not recorded</p></div></div>
+        <label>Attendance date <input id="attendanceDate" type="date"></label>
+        <div class="attendance-actions">
+          <button id="selectAllButton" class="secondary">Select All</button>
+          <button id="clearAllButton" class="secondary">Clear All</button>
+          <strong id="presentTotal">0 present</strong>
+        </div>
+        <input id="attendanceSearch" class="search" type="search" placeholder="Search students">
+        <div id="attendanceList" class="student-checklist"></div>
+        <div class="bottom-actions">
+          <button id="saveAttendanceButton" class="primary">Save Attendance</button>
+          <button id="attendancePdfButton" class="secondary">Generate PDF</button>
+        </div>
+      </main>
+
+      <main id="historyPage" class="view-page hidden">
+        <div class="page-heading"><div><h1>Attendance History</h1><p>Most recent first</p></div></div>
+        <input id="historySearch" class="search" type="date" aria-label="Filter attendance by date">
+        <div id="historyList" class="record-list"></div>
+      </main>
+
+      <main id="gamesPage" class="view-page hidden">
+        <div class="page-heading"><div><h1>Sabha Games & Winners</h1><p>Winner selection is optional</p></div><button class="primary" id="addGameButton">Add Game</button></div>
+        <div class="filters"><input id="gameNameFilter" class="search" type="search" placeholder="Filter by game name"><input id="gameDateFilter" type="date"></div>
+        <div id="gamesList" class="record-list"></div>
+      </main>
+
+      <main id="pdfPage" class="view-page hidden">
+        <div class="page-heading"><div><h1>Present Students PDF</h1><p>Select a saved attendance date</p></div></div>
+        <label>Attendance date <input id="pdfDate" type="date"></label>
+        <button id="generatePdfButton" class="primary wide">Download PDF</button>
+      </main>
+
+      <main id="backupPage" class="view-page hidden">
+        <div class="page-heading"><div><h1>Backup & Restore</h1><p>Firebase and GitHub Pages remain separate</p></div></div>
+        <div class="backup-card">
+          <h2>Export complete records</h2>
+          <p>Includes students, attendance, games and winners. Data remains in Firebase independently of this website repository.</p>
+          <div class="button-row"><button id="exportJsonButton" class="secondary">Export JSON</button><button id="exportCsvButton" class="secondary">Export CSV</button></div>
+        </div>
+        <div class="backup-card">
+          <h2>Restore backup</h2>
+          <p>Restore only adds or updates matching records. It never silently deletes existing records.</p>
+          <input id="restoreFile" type="file" accept=".json,application/json">
+          <button id="restoreButton" class="danger secondary">Validate & Restore</button>
+        </div>
+      </main>
+
+      <nav class="bottom-nav">
+        <button data-nav="dashboard">Home</button>
+        <button data-nav="students">Students</button>
+        <button data-nav="attendance">Attendance</button>
+        <button data-nav="history">History</button>
+        <button id="logoutButton" type="button">Logout</button>
+      </nav>
+    </section>
+  </div>
+
+  <dialog id="studentDialog">
+    <form id="studentForm" method="dialog">
+      <h2 id="studentDialogTitle">Add Student</h2>
+      <label>Roll number <input id="studentRoll" type="number" min="1" required></label>
+      <label>Student name <input id="studentName" required></label>
+      <div class="button-row"><button value="cancel" class="secondary">Cancel</button><button id="saveStudentButton" value="save" class="primary">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="gameDialog">
+    <form id="gameForm" method="dialog">
+      <h2 id="gameDialogTitle">Add Game</h2>
+      <label>Game name <input id="gameName" required></label>
+      <label>Game date <input id="gameDate" type="date" required></label>
+      <label>Position or rank <input id="gamePosition" placeholder="Optional"></label>
+      <label>Remarks <textarea id="gameRemarks" rows="3" placeholder="Optional"></textarea></label>
+      <label>Search winners <input id="winnerSearch" type="search" placeholder="Search student names"></label>
+      <div id="winnerList" class="student-checklist"></div>
+      <div class="button-row"><button value="cancel" class="secondary">Cancel</button><button id="saveGameButton" value="save" class="primary">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="detailsDialog">
+    <div class="dialog-content"><h2 id="detailsTitle"></h2><div id="detailsBody"></div><button id="closeDetailsButton" class="secondary wide">Close</button></div>
+  </dialog>
+
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
