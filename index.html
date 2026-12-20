@@ -3,9 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#174f7e">
+  <meta name="theme-color" content="#973311">
+  <meta name="description" content="Shared attendance and Sabha game winner records for Udaynagar Mandir BalSabha.">
   <title>Udaynagar Mandir BalSabha</title>
-  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Outfit:wght@500;600;700&family=Source+Sans+3:wght@400;600;700&family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -14,7 +18,7 @@
       <form id="loginForm" class="login-card">
         <div class="brand-mark">UB</div>
         <h1>Udaynagar Mandir BalSabha</h1>
-        <p class="muted">Student Register & Sabha Games</p>
+        <p class="muted">Attendance and student register</p>
         <label>Email
           <input id="loginEmail" type="email" autocomplete="username" required>
         </label>
@@ -22,83 +26,169 @@
           <input id="loginPassword" type="password" autocomplete="current-password" required>
         </label>
         <p id="loginError" class="error" role="alert"></p>
-        <button class="primary" type="submit">Sign In</button>
+        <button id="loginSubmitButton" class="primary" type="submit">Sign In</button>
         <button id="retryConnectionButton" class="secondary hidden" type="button">Retry connection</button>
       </form>
     </section>
 
     <section id="mainView" class="hidden">
       <header class="topbar">
-        <div>
-          <strong>Udaynagar Mandir BalSabha</strong>
-          <span id="syncStatus" class="sync-status">Checking sync...</span>
-        </div>
+        <a class="brand" href="#" data-nav="dashboard" aria-label="Sabha Portal overview">
+          <span class="brand-mark" aria-hidden="true"><span class="material-symbols-outlined">temple_hindu</span></span>
+          <span>
+          <strong>Sabha Portal</strong>
+          <span class="brand-subtitle">Weekly Records</span>
+          </span>
+        </a>
         <nav class="desktop-nav" aria-label="Primary navigation">
-          <button data-nav="dashboard" class="nav-link active">Dashboard</button>
+          <button data-nav="dashboard" class="nav-link active">Overview</button>
           <button data-nav="attendance" class="nav-link">Attendance</button>
-          <button data-nav="history" class="nav-link">History</button>
-          <button data-nav="games" class="nav-link">Games</button>
+          <button data-nav="games" class="nav-link">Winners</button>
           <button data-nav="students" class="nav-link">Students</button>
         </nav>
         <div class="topbar-actions">
+          <span id="syncStatus" class="sync-status">Checking sync...</span>
+          <span id="userName" class="user-name"></span>
           <button id="topLogoutButton" class="logout-button" type="button">Logout</button>
         </div>
       </header>
 
+      <div id="sessionSwitcher" class="session-switcher">
+        <label class="sr-only" for="overviewDateSelect">Select Sabha session</label>
+        <select id="overviewDateSelect" aria-label="Select Sabha session"></select>
+      </div>
+
       <main id="dashboard" class="view-page">
-        <p id="welcomeText" class="welcome"></p>
-        <div class="stats-grid">
-          <article class="stat-card"><span id="studentCount">0</span><small>Registered students</small></article>
-          <article class="stat-card"><span id="latestCount">—</span><small>Latest present count</small></article>
-          <article class="stat-card"><span id="latestDate">Not recorded</span><small>Latest attendance date</small></article>
-        </div>
-        <div class="module-grid">
-          <button class="module-card" data-nav="attendance"><b>Take Attendance</b><span>Mark present students, save, and finish the day</span></button>
-          <button class="module-card" data-nav="history"><b>Attendance History</b><span>Open past records and download their PDFs</span></button>
-          <button class="module-card" data-nav="games"><b>Sabha Games</b><span>Review or record game winners when needed</span></button>
-          <button class="module-card" data-nav="students"><b>Student Register</b><span>Search and manage the student list</span></button>
-        </div>
+        <section class="quick-actions" aria-label="Quick actions">
+          <button id="homeTakeAttendance" class="quick-action-card" type="button">
+            <span class="quick-action-top"><span class="material-symbols-outlined">fact_check</span><span class="material-symbols-outlined">arrow_forward</span></span>
+            <span class="quick-action-title">Mark Attendance</span>
+            <span id="overviewAttendanceCount" class="quick-action-meta">Open attendance</span>
+          </button>
+          <button id="homeAddGame" class="quick-action-card" type="button">
+            <span class="quick-action-top winner"><span class="material-symbols-outlined">emoji_events</span><span class="material-symbols-outlined">add</span></span>
+            <span class="quick-action-title">Record Winner</span>
+            <span id="overviewWinnerCount" class="quick-action-meta">Open game winners</span>
+          </button>
+        </section>
+
+        <section class="session-summary" aria-label="Session summary">
+          <header><h2>Session Summary</h2><span id="overviewSummaryDate" class="mono-label"></span></header>
+          <div class="summary-metrics">
+            <div><span>Present</span><strong id="overviewPresent">—</strong></div>
+            <div><span>Unmarked</span><strong id="overviewUnmarked">—</strong></div>
+            <div><span>Winners</span><strong id="overviewWinners">0</strong></div>
+          </div>
+        </section>
+
+        <section class="overview-records" aria-label="Session records">
+          <div class="overview-tabs" role="tablist" aria-label="Separate session records">
+            <button id="overviewAttendanceTab" class="overview-tab active" role="tab" aria-selected="true" aria-controls="overviewAttendancePanel" type="button">
+              <span class="material-symbols-outlined">how_to_reg</span>Attendance
+            </button>
+            <button id="overviewWinnersTab" class="overview-tab" role="tab" aria-selected="false" aria-controls="overviewWinnersPanel" type="button">
+              <span class="material-symbols-outlined">emoji_events</span>Game Winners
+            </button>
+          </div>
+          <div id="overviewAttendancePanel" class="overview-tab-panel" role="tabpanel" aria-labelledby="overviewAttendanceTab">
+            <div class="overview-panel-heading">
+              <h2>Attendance Roster</h2>
+              <button id="overviewAttendancePdf" class="small-pdf-button" type="button" disabled><span class="material-symbols-outlined">picture_as_pdf</span>PDF</button>
+            </div>
+            <div id="overviewAttendanceRoster" class="overview-roster"></div>
+          </div>
+          <div id="overviewWinnersPanel" class="overview-tab-panel hidden" role="tabpanel" aria-labelledby="overviewWinnersTab" hidden>
+            <div class="overview-panel-heading">
+              <h2>Sabha Game Winners</h2>
+              <button id="overviewWinnersPdf" class="small-pdf-button" type="button" disabled><span class="material-symbols-outlined">picture_as_pdf</span>PDF</button>
+            </div>
+            <div id="overviewWinnersRoster" class="overview-roster"></div>
+          </div>
+        </section>
       </main>
 
       <main id="studentsPage" class="view-page hidden">
-        <div class="page-heading"><div><h1>Student Management</h1><p id="studentsTotal">0 students</p></div><button class="primary" id="addStudentButton">Add Student</button></div>
+        <div class="page-heading">
+          <div><p class="eyebrow">REGISTER</p><h1>Students</h1><p id="studentsTotal">0 active students</p></div>
+          <div class="heading-actions">
+            <button class="secondary" id="exportBackupButton" type="button">Export backup</button>
+            <button class="primary" id="addStudentButton" type="button">Add Student</button>
+          </div>
+        </div>
         <input id="studentSearch" class="search" type="search" placeholder="Search name or roll number">
-        <div class="table-wrap"><table><thead><tr><th>Roll</th><th>Name</th><th>Actions</th></tr></thead><tbody id="studentRows"></tbody></table></div>
+        <label class="inline-toggle"><input id="showArchivedStudents" type="checkbox"> Show archived students</label>
+        <div class="table-wrap"><table><thead><tr><th>Roll</th><th>Student</th><th>Status</th><th>Actions</th></tr></thead><tbody id="studentRows"></tbody></table></div>
       </main>
 
       <main id="attendancePage" class="view-page hidden">
-        <div class="page-heading"><div><h1>Daily Attendance</h1><p id="attendanceStatus">Not recorded</p></div></div>
-        <label>Attendance date <input id="attendanceDate" type="date"></label>
+        <div class="page-heading">
+          <div><p class="eyebrow">ATTENDANCE RECORDS</p><h1>Attendance Records</h1><p>Record today or open a previous date below.</p></div>
+        </div>
+        <section class="attendance-editor">
+          <div class="section-heading">
+            <div>
+              <h2>Daily attendance</h2>
+              <p id="attendanceStatus" class="muted">Select a date to begin.</p>
+              <button id="retryAttendanceLoadButton" class="secondary hidden" type="button">Retry loading record</button>
+            </div>
+            <label class="date-field">Attendance date <input id="attendanceDate" type="date"></label>
+          </div>
         <div class="attendance-actions">
           <button id="selectAllButton" class="secondary">Select All</button>
-          <button id="clearAllButton" class="secondary">Clear All</button>
-          <strong id="presentTotal">0 present</strong>
+          <button id="clearAllButton" class="secondary">Clear selection</button>
+          <strong id="presentTotal">0 present · 0 absent · 0 total</strong>
         </div>
         <input id="attendanceSearch" class="search" type="search" placeholder="Search students">
         <div id="attendanceList" class="student-checklist"></div>
         <div class="bottom-actions">
-          <button id="saveAttendanceButton" class="primary">Save &amp; Finish Day</button>
+          <button id="saveAttendanceButton" class="primary">Save Attendance</button>
         </div>
-      </main>
-
-      <main id="historyPage" class="view-page hidden">
-        <div class="page-heading"><div><h1>Attendance History</h1><p>Most recent first</p></div></div>
-        <input id="historySearch" class="search" type="date" aria-label="Filter attendance by date">
-        <div id="historyList" class="record-list"></div>
+        </section>
+        <section class="records-section">
+          <div class="section-heading">
+            <div><h2>Past records</h2><p class="muted">Saved dates, newest first</p></div>
+            <input id="historySearch" type="date" aria-label="Filter attendance by date">
+          </div>
+          <div id="historyList" class="record-list"></div>
+        </section>
       </main>
 
       <main id="gamesPage" class="view-page hidden">
-        <div class="page-heading"><div><h1>Sabha Games & Winners</h1><p>Winner selection is optional</p></div><button class="primary" id="addGameButton">Add Game</button></div>
-        <div class="filters"><input id="gameNameFilter" class="search" type="search" placeholder="Filter by game name"><input id="gameDateFilter" type="date"></div>
-        <div id="gamesList" class="record-list"></div>
+        <div class="page-heading game-page-heading">
+          <div>
+            <p class="eyebrow">SEPARATE PRIZE LOG</p>
+            <h1>Sabha Game Winners</h1>
+            <p>Record games and winners independently from attendance.</p>
+          </div>
+          <button id="addGameButton" class="primary" type="button">+ Add Game</button>
+        </div>
+        <section class="game-date-bar">
+          <label class="date-field">Sabha date <input id="gameDateFilter" type="date"></label>
+          <p class="muted">New games use this date by default. Change the date in the game form if needed.</p>
+        </section>
+        <section class="records-section">
+          <div class="section-heading">
+            <div><h2>Added Games</h2><p id="addedGamesHint" class="muted">Games you add appear here until saved.</p></div>
+          </div>
+          <div id="addedGamesList" class="record-list"></div>
+        </section>
+        <div class="game-save-bar">
+          <p id="gameSaveStatus" class="muted">No unsaved game changes.</p>
+          <button id="saveGameRecordsButton" class="primary" type="button" disabled>Save Game Records</button>
+        </div>
+        <section class="records-section">
+          <div class="section-heading">
+            <div><h2>Previous Game Records</h2><p class="muted">Saved games, newest Sabha first</p></div>
+          </div>
+          <div id="gameHistoryList" class="record-list"></div>
+        </section>
       </main>
 
       <nav class="bottom-nav">
-        <button data-nav="dashboard">Home</button>
-        <button data-nav="attendance">Attendance</button>
-        <button data-nav="history">History</button>
-        <button data-nav="games">Games</button>
-        <button data-nav="students">Students</button>
+        <button data-nav="dashboard" class="active"><span class="material-symbols-outlined">dashboard</span>Overview</button>
+        <button data-nav="attendance"><span class="material-symbols-outlined">fact_check</span>Attendance</button>
+        <button data-nav="games"><span class="material-symbols-outlined">emoji_events</span>Winners</button>
+        <button data-nav="students"><span class="material-symbols-outlined">group</span>Students</button>
       </nav>
     </section>
   </div>
@@ -117,32 +207,25 @@
       <h2 id="gameDialogTitle">Add Game</h2>
       <label>Game name <input id="gameName" required></label>
       <label>Game date <input id="gameDate" type="date" required></label>
+      <label>Search students <input id="winnerSearch" type="search" placeholder="Search by name or roll number"></label>
+      <div id="winnerList" class="student-checklist game-winner-list"></div>
       <label>Position or rank <input id="gamePosition" placeholder="Optional"></label>
       <label>Remarks <textarea id="gameRemarks" rows="3" placeholder="Optional"></textarea></label>
-      <label>Search winners <input id="winnerSearch" type="search" placeholder="Search student names"></label>
-      <div id="winnerList" class="student-checklist"></div>
-      <div class="button-row"><button id="cancelGameButton" class="secondary" type="button">Cancel</button><button id="saveGameButton" class="primary" type="submit">Save</button></div>
+      <div class="button-row game-actions">
+        <button id="cancelGameButton" class="secondary" type="button">Cancel</button>
+        <button id="saveGameButton" class="primary" type="submit">+ Add Game</button>
+      </div>
     </form>
   </dialog>
 
   <dialog id="detailsDialog">
     <div class="dialog-content"><h2 id="detailsTitle"></h2><div id="detailsBody"></div><button id="closeDetailsButton" class="secondary wide">Close</button></div>
   </dialog>
-  <dialog id="finishDayDialog">
-    <div class="dialog-content">
-      <h2>Attendance saved</h2>
-      <p>Would you like to add a game and its winner before downloading today's PDF?</p>
-      <div class="button-row">
-        <button id="finishWithoutWinnerButton" class="secondary" type="button">No, attendance only</button>
-        <button id="addWinnerButton" class="primary" type="button">Yes, add game &amp; winner</button>
-      </div>
-    </div>
-  </dialog>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
   <script src="app.js"></script>
 </body>

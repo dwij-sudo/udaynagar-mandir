@@ -1,6 +1,6 @@
 # Udaynagar Mandir BalSabha
 
-Static mobile-first student register, attendance, games, and PDF website backed by Firebase.
+Mobile-first Sabha portal backed by the existing Firebase project. The Overview follows the supplied weekly-records design with a session selector, quick actions, a summary, and separate attendance/game-winner tabs. The bottom navigation has Overview, Attendance, Winners, and Students; Winners also has its own page and independent save, history, and PDF workflow.
 
 ## Firebase configuration
 
@@ -43,4 +43,15 @@ GitHub Pages hosts only the website. Firestore remains stored in the Firebase pr
 
 Only the Hiren and Dwij Firebase Authentication UID documents in `authorisedUsers` are accepted. Authentication and Firestore rules both enforce access. Do not add an account registration page.
 
-Attendance is saved to Firestore by date. After saving, choose whether to add a game winner; the downloaded PDF includes the saved attendance and, when provided, that day's game winners.
+Attendance is saved to Firestore by date and produces an attendance-only PDF. Game Winners is a separate page backed by the shared `games` collection. Add one or more games with searchable student winners, optional rank and remarks, then choose **Save Game Records** to publish all pending additions, edits, and deletions together. Saved game records are grouped by Sabha date, can be edited or deleted, and each date has its own game-winners-only PDF.
+
+New attendance records contain a full snapshot of each student's ID, name, roll number, and present/absent status. Revisions are checked in a Firestore transaction so a stale edit cannot silently replace a newer one. Older records remain readable; records created before full snapshots can only show the data they originally stored.
+
+The portal does not use a service worker, Firestore offline persistence, or browser storage for records. Reads and writes require an internet connection. The Students page has a manual JSON backup export for students, attendance, and games.
+
+## Local checks
+
+```powershell
+node --check app.js
+Get-Content firebase.json | ConvertFrom-Json | Out-Null
+```
