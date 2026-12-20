@@ -92,6 +92,33 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   color: var(--text);
 }
 .error { min-height: 20px; color: var(--danger); font-size: 13px; }
+.login-card > .login-status {
+  min-height: 18px;
+  margin: -4px 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.login-card > .primary.is-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+.login-card > .primary.is-loading::before {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  content: "";
+  animation: login-spinner .7s linear infinite;
+}
+@keyframes login-spinner {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .login-card > .primary.is-loading::before { animation: none; }
+}
 
 .primary, .secondary, .danger, .logout-button {
   min-height: 42px;
