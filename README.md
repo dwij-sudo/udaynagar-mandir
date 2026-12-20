@@ -8,8 +8,8 @@ Static mobile-first student register, attendance, games, and PDF website backed 
 - Hosting site: `attendance-sabha-games`
 - Firebase configuration is in `app.js`.
 - The two authorised Firebase users are:
-  - `hiren123@login.com`
-  - `dwij123@login.com`
+  - `hiren@login.com`
+  - `dwij@login.com`
 
 Passwords are not stored in this repository.
 

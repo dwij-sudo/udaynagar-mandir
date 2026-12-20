@@ -32,7 +32,18 @@
           <strong>Udaynagar Mandir BalSabha</strong>
           <span id="syncStatus" class="sync-status">Checking sync...</span>
         </div>
-        <button id="themeButton" class="icon-button" type="button" aria-label="Toggle theme">◐</button>
+        <nav class="desktop-nav" aria-label="Primary navigation">
+          <button data-nav="dashboard" class="nav-link active">Dashboard</button>
+          <button data-nav="students" class="nav-link">Students</button>
+          <button data-nav="attendance" class="nav-link">Attendance</button>
+          <button data-nav="history" class="nav-link">History</button>
+          <button data-nav="games" class="nav-link">Games</button>
+          <button data-nav="backup" class="nav-link">Backup</button>
+        </nav>
+        <div class="topbar-actions">
+          <button id="themeButton" class="icon-button" type="button" aria-label="Toggle theme">◐</button>
+          <button id="topLogoutButton" class="logout-button" type="button">Logout</button>
+        </div>
       </header>
 
       <main id="dashboard" class="view-page">

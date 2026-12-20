@@ -46,13 +46,16 @@
     return new Date(d.getTime() - offset * 60000).toISOString().slice(0, 10);
   };
   const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#039;" })[c]);
-  const displayName = () => currentUser?.displayName || (currentUser?.email === "hiren123@login.com" ? "Hiren Jatakiya" : "Dwij Malaviya");
+  const displayName = () => currentUser?.displayName || (currentUser?.email === "hiren@login.com" ? "Hiren Jatakiya" : "Dwij Malaviya");
 
   function showView(name) {
     document.querySelectorAll(".view-page").forEach(page => page.classList.add("hidden"));
     const page = $(name + "Page");
     if (page) page.classList.remove("hidden");
     if (name === "dashboard") $("dashboard").classList.remove("hidden");
+    document.querySelectorAll(".desktop-nav .nav-link").forEach(link => {
+      link.classList.toggle("active", link.dataset.nav === name);
+    });
   }
 
   document.querySelectorAll("[data-nav]").forEach(button => {
@@ -83,6 +86,7 @@
   });
 
   $("logoutButton").addEventListener("click", () => auth.signOut());
+  $("topLogoutButton").addEventListener("click", () => auth.signOut());
 
   auth.onAuthStateChanged(async user => {
     if (!user) {
