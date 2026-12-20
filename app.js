@@ -372,10 +372,17 @@
 
     unsubscribe.push(db.collection("attendance").orderBy("date", "desc").onSnapshot(options, snapshot => {
       if (snapshot.metadata.fromCache) return;
+      const selectedDate = $("attendanceDate").value;
+      const selectedRecordChanged = selectedDate && snapshot.docChanges()
+        .some(change => change.doc.id === selectedDate);
       attendanceRecords = snapshot.docs.map(document => ({ id: document.id, ...document.data() }));
       renderHistory();
       renderDashboard();
       markCollectionLoaded("attendance");
+      if (selectedRecordChanged && attendanceDateLoaded === selectedDate && !attendanceDirty && !attendanceLoading) {
+        loadAttendanceDate(selectedDate)
+          .catch(error => reportError("Could not refresh attendance after a shared update", error));
+      }
     }, handleSnapshotError));
 
     unsubscribe.push(db.collection("games").orderBy("date", "desc").onSnapshot(options, snapshot => {
