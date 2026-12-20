@@ -21,7 +21,13 @@
       ],
       "headers": [
         {
-          "source": "/sw.js",
+          "source": "/index.html",
+          "headers": [
+            { "key": "Cache-Control", "value": "no-cache" }
+          ]
+        },
+        {
+          "source": "/app.js",
           "headers": [
             { "key": "Cache-Control", "value": "no-cache" }
           ]
@@ -45,7 +51,13 @@
       ],
       "headers": [
         {
-          "source": "/sw.js",
+          "source": "/index.html",
+          "headers": [
+            { "key": "Cache-Control", "value": "no-cache" }
+          ]
+        },
+        {
+          "source": "/app.js",
           "headers": [
             { "key": "Cache-Control", "value": "no-cache" }
           ]

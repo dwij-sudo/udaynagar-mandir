@@ -13,6 +13,7 @@
   firebase.initializeApp(firebaseConfig);
   const auth = firebase.auth();
   const db = firebase.firestore();
+  const firestoreDocumentsUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
 
   const INITIAL_STUDENTS = [
     "Bavadiya Param","Aarav Viyani","Gondaliya Zenith","Harsoda Devya","Harsoda Krishiv",
@@ -29,75 +30,245 @@
     "Pruthviraj Vadher","Savaliya Parv","Vaghasiya Jay","Aghera Sahaj","Kush Gondaliya","Shivansh"
   ];
 
+  let allStudents = [];
   let students = [];
   let attendanceRecords = [];
   let games = [];
   let attendanceSelection = new Set();
-  let attendanceSnapshots = new Map();
+  let attendanceRoster = new Map();
   let attendanceLoading = false;
+  let attendanceLoadFailed = false;
+  let attendanceDirty = false;
+  let attendanceExists = false;
+  let attendanceLegacyReadOnly = false;
+  let legacyAttendanceCounts = null;
+  let attendanceRevision = 0;
+  let attendanceCreatedAt = null;
+  let attendanceUpdatedAt = null;
+  let attendanceDateLoaded = "";
   let currentUser = null;
   let editingStudentId = null;
+  let winnerSelection = new Set();
+  let gameDrafts = [];
+  let pendingGameUpdates = new Map();
+  let pendingGameDeletes = new Set();
   let editingGameId = null;
-  let pendingAttendancePdfDate = null;
-  let attendanceLoadSequence = 0;
+  let editingGameDraftId = null;
+  let gameDraftSequence = 0;
+  let gameSaving = false;
+  let dataReady = false;
+  let lastFirestoreRecoveryAt = 0;
   const loadedCollections = new Set();
   let unsubscribe = [];
 
   const $ = id => document.getElementById(id);
   const today = () => {
-    const d = new Date();
-    const offset = d.getTimezoneOffset();
-    return new Date(d.getTime() - offset * 60000).toISOString().slice(0, 10);
+    const date = new Date();
+    date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+    return date.toISOString().slice(0, 10);
   };
-  const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#039;" })[c]);
-  const displayName = () => currentUser?.displayName || (currentUser?.email === "hiren@login.com" ? "Hiren Jatakiya" : "Dwij Malaviya");
+  const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+  })[character]);
+  const displayName = () => currentUser?.displayName ||
+    (currentUser?.email === "hiren@login.com" ? "Hiren Jatakiya" : "Dwij Malaviya");
+  const timestampValue = value => value && typeof value.toDate === "function" ? value.toDate() : value;
+  const timestampMillis = value => {
+    const date = timestampValue(value);
+    if (!date) return null;
+    const parsed = date instanceof Date ? date : new Date(date);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.getTime();
+  };
 
-  function showView(name) {
-    document.querySelectorAll(".view-page").forEach(page => page.classList.add("hidden"));
-    const page = $(name + "Page");
-    if (page) page.classList.remove("hidden");
-    if (name === "dashboard") $("dashboard").classList.remove("hidden");
-    document.querySelectorAll(".desktop-nav .nav-link").forEach(link => {
-      link.classList.toggle("active", link.dataset.nav === name);
+  function decodeFirestoreValue(value) {
+    if (!value || typeof value !== "object") return value;
+    if ("stringValue" in value) return value.stringValue;
+    if ("booleanValue" in value) return value.booleanValue;
+    if ("integerValue" in value) return Number(value.integerValue);
+    if ("doubleValue" in value) return value.doubleValue;
+    if ("timestampValue" in value) return new Date(value.timestampValue);
+    if ("nullValue" in value) return null;
+    if ("arrayValue" in value) return (value.arrayValue.values || []).map(decodeFirestoreValue);
+    if ("mapValue" in value) return decodeFirestoreFields(value.mapValue.fields || {});
+    if ("referenceValue" in value) return value.referenceValue;
+    if ("bytesValue" in value) return value.bytesValue;
+    if ("geoPointValue" in value) return { latitude: value.geoPointValue.latitude, longitude: value.geoPointValue.longitude };
+    return undefined;
+  }
+
+  function decodeFirestoreFields(fields) {
+    return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decodeFirestoreValue(value)]));
+  }
+
+  async function firestoreRequest(path, options = {}, notFoundIsNull = false) {
+    const user = auth.currentUser;
+    if (!user) throw new Error("Sign in is required to read register data.");
+    const token = await user.getIdToken();
+    const endpoint = `${firestoreDocumentsUrl}${path.startsWith(":") ? "" : "/"}${path}`;
+    const response = await fetch(endpoint, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(options.headers || {})
+      }
+    });
+    const payload = await response.json();
+    if (response.status === 404 && notFoundIsNull) return null;
+    if (!response.ok) throw new Error(payload.error?.message || `Firestore request failed (${response.status}).`);
+    return payload;
+  }
+
+  async function getFirestoreDocument(collection, id) {
+    const document = await firestoreRequest(`${collection}/${encodeURIComponent(id)}`, {}, true);
+    return document ? { id, ...decodeFirestoreFields(document.fields || {}) } : null;
+  }
+
+  async function queryFirestoreCollection(collection) {
+    const result = await firestoreRequest(":runQuery", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ structuredQuery: { from: [{ collectionId: collection }] } })
+    });
+    return (result || []).filter(item => item.document).map(item => {
+      const document = item.document;
+      return {
+        id: document.name.split("/").pop(),
+        ...decodeFirestoreFields(document.fields || {})
+      };
     });
   }
 
+  function recoverFirestoreClient(error) {
+    const message = error?.message || String(error);
+    if (!message.includes("INTERNAL ASSERTION FAILED")) return false;
+    let previousRecovery = lastFirestoreRecoveryAt;
+    try {
+      previousRecovery = Number(sessionStorage.getItem("firestore-assertion-recovery") || previousRecovery);
+    } catch (storageError) {
+      console.warn("Could not read the Firestore recovery guard", storageError);
+    }
+    if (Date.now() - previousRecovery < 60000) return false;
+    lastFirestoreRecoveryAt = Date.now();
+    try {
+      sessionStorage.setItem("firestore-assertion-recovery", String(lastFirestoreRecoveryAt));
+    } catch (storageError) {
+      console.warn("Could not save the Firestore recovery guard", storageError);
+    }
+    window.location.reload();
+    return true;
+  }
+
+  function reportError(action, error) {
+    if (recoverFirestoreClient(error)) return;
+    const message = error?.message || "Unexpected error";
+    $("toast").textContent = `${action}: ${message}`;
+    $("toast").classList.remove("hidden");
+    $("toast").classList.add("error-toast");
+    window.clearTimeout(reportError.timeout);
+    reportError.timeout = window.setTimeout(() => $("toast").classList.add("hidden"), 9000);
+    console.error(action, error);
+  }
+
+  function showView(name) {
+    if (gameSaving && name !== "games") {
+      reportInfo("Wait for game records to finish saving.");
+      return;
+    }
+    if (name !== "games" && isGameChangesDirty() && !confirm("Discard unsaved game record changes?")) return;
+    if (name !== "games" && isGameChangesDirty()) clearGameChanges();
+    document.querySelectorAll(".view-page").forEach(page => page.classList.add("hidden"));
+    const page = $(name === "dashboard" ? "dashboard" : `${name}Page`);
+    if (page) page.classList.remove("hidden");
+    $("sessionSwitcher").classList.toggle("hidden", name !== "dashboard");
+    document.querySelectorAll("[data-nav]").forEach(button => {
+      button.classList.toggle("active", button.dataset.nav === name);
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (name === "attendance" && !attendanceDirty && attendanceDateLoaded !== $("attendanceDate").value) {
+      loadAttendanceDate($("attendanceDate").value).catch(error => reportError("Could not load attendance", error));
+    }
+    if (name === "games") renderGameRecords();
+  }
+
   document.querySelectorAll("[data-nav]").forEach(button => {
-    button.addEventListener("click", () => {
-      const name = button.dataset.nav;
-      showView(name);
-      if (name === "attendance") loadAttendanceDate($("attendanceDate").value).catch(error => reportError("Could not load attendance", error));
-      if (name === "history") renderHistory();
-      if (name === "games") renderGames();
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      showView(button.dataset.nav);
     });
   });
-  $("retryConnectionButton").addEventListener("click", () => {
-    if (auth.currentUser) initializeSession(auth.currentUser);
-  });
 
+  $("homeTakeAttendance").addEventListener("click", () => {
+    const date = $("overviewDateSelect").value || today();
+    if (attendanceDirty && date !== $("attendanceDate").value && !confirm("Discard the unsaved attendance changes?")) return;
+    if (date !== $("attendanceDate").value) {
+      attendanceDirty = false;
+      attendanceDateLoaded = "";
+    }
+    $("attendanceDate").value = date;
+    showView("attendance");
+  });
+  $("homeAddGame").addEventListener("click", () => {
+    const date = $("overviewDateSelect").value || today();
+    showView("games");
+    if ($("gamesPage").classList.contains("hidden")) return;
+    $("gameDateFilter").value = date;
+    openGameDialog(date);
+  });
+  $("overviewDateSelect").addEventListener("change", renderDashboard);
+  $("overviewAttendanceTab").addEventListener("click", () => selectOverviewTab("attendance"));
+  $("overviewWinnersTab").addEventListener("click", () => selectOverviewTab("games"));
+  $("overviewAttendancePdf").addEventListener("click", () => {
+    generatePdf($("overviewDateSelect").value)
+      .catch(error => reportError("Could not create attendance PDF", error));
+  });
+  $("overviewWinnersPdf").addEventListener("click", () => {
+    generateGamePdf($("overviewDateSelect").value)
+      .catch(error => reportError("Could not create game winners PDF", error));
+  });
+  $("addGameButton").addEventListener("click", () => openGameDialog($("gameDateFilter").value || today()));
+  $("gameDateFilter").addEventListener("change", renderAddedGames);
+  $("saveGameRecordsButton").addEventListener("click", () => {
+    saveGameRecords().catch(error => reportError("Could not save game records", error));
+  });
+  $("retryConnectionButton").addEventListener("click", () => window.location.reload());
   $("loginForm").addEventListener("submit", async event => {
     event.preventDefault();
     $("loginError").textContent = "";
+    $("loginSubmitButton").disabled = true;
     try {
       await auth.signInWithEmailAndPassword($("loginEmail").value.trim(), $("loginPassword").value);
     } catch (error) {
-      $("loginError").textContent = error.code === "auth/invalid-credential" ? "Incorrect email or password." : error.message;
+      $("loginError").textContent = error.code === "auth/invalid-credential"
+        ? "Incorrect email or password."
+        : error.message;
+    } finally {
+      $("loginSubmitButton").disabled = false;
     }
   });
-
-  $("topLogoutButton").addEventListener("click", () => auth.signOut());
+  $("topLogoutButton").addEventListener("click", () => {
+    if (gameSaving) {
+      reportInfo("Wait for game records to finish saving.");
+      return;
+    }
+    if (isGameChangesDirty() && !confirm("Discard unsaved game record changes and sign out?")) return;
+    clearGameChanges();
+    auth.signOut();
+  });
 
   let initializingUid = null;
   auth.onAuthStateChanged(async user => {
     if (!user) {
+      clearGameChanges();
       currentUser = null;
       initializingUid = null;
+      dataReady = false;
+      loadedCollections.clear();
       $("loginView").classList.remove("hidden");
       $("mainView").classList.add("hidden");
-      unsubscribe.forEach(fn => fn());
+      unsubscribe.forEach(stop => stop());
       unsubscribe = [];
-      loadedCollections.clear();
       $("syncStatus").textContent = "Signed out";
+      $("syncStatus").classList.add("inactive");
       return;
     }
     await initializeSession(user);
@@ -108,57 +279,65 @@
     initializingUid = user.uid;
     $("loginError").textContent = "";
     $("retryConnectionButton").classList.add("hidden");
-    $("syncStatus").textContent = "Verifying access...";
+    $("syncStatus").textContent = "Verifying access…";
+    $("syncStatus").classList.add("inactive");
     try {
-      const allowed = await db.collection("authorisedUsers").doc(user.uid).get();
-      if (!allowed.exists) {
+      const allowed = await getFirestoreDocument("authorisedUsers", user.uid);
+      if (!allowed) {
         await auth.signOut();
         $("loginError").textContent = "This account is not authorised.";
         return;
       }
       currentUser = user;
+      $("userName").textContent = displayName();
+      $("attendanceDate").value = today();
+      $("gameDateFilter").value = today();
+      $("overviewDateSelect").value = today();
       $("loginView").classList.add("hidden");
       $("mainView").classList.remove("hidden");
-      $("welcomeText").textContent = "Welcome, " + displayName();
-      $("attendanceDate").value = today();
       showView("dashboard");
       startListeners();
       seedStudents().catch(error => reportError("Could not initialize the student register", error));
-      loadAttendanceDate(today()).catch(error => reportError("Could not load today's attendance", error));
     } catch (error) {
+      if (recoverFirestoreClient(error)) return;
       initializingUid = null;
       if (error.code === "permission-denied") {
         await auth.signOut();
         $("loginError").textContent = "This account is not authorised to access this register.";
       } else {
-        $("loginError").textContent = "Could not connect to the register. Your sign-in is saved; check your internet and retry.";
+        $("loginError").textContent = "Could not connect to the register. Check your internet and retry.";
         $("retryConnectionButton").classList.remove("hidden");
         $("syncStatus").textContent = "Connection required";
+        $("syncStatus").classList.add("inactive");
         console.error("Session initialization failed", error);
       }
     }
   }
 
   async function seedStudents() {
-    const metaRef = db.collection("meta").doc("initialSeed");
-    const meta = await metaRef.get();
-    if (meta.exists) return;
+    const marker = await getFirestoreDocument("meta", "initialSeed");
+    if (marker) return;
+    const existing = await queryFirestoreCollection("students");
+    const rolls = new Set(existing.map(student => Number(student.rollNumber)));
+    const existingIds = new Set(existing.map(student => student.id));
     await db.runTransaction(async transaction => {
-      const current = await metaRef.get();
-      if (current.exists) return;
+      const markerRef = db.collection("meta").doc("initialSeed");
+      const currentMarker = await transaction.get(markerRef);
+      if (currentMarker.exists) return;
       INITIAL_STUDENTS.forEach((name, index) => {
-        const roll = index + 1;
-        const id = String(roll).padStart(3, "0");
-        const ref = db.collection("students").doc(id);
-        transaction.set(ref, {
-          rollNumber: roll,
+        const rollNumber = index + 1;
+        if (rolls.has(rollNumber)) return;
+        const suggestedId = String(rollNumber).padStart(3, "0");
+        const id = existingIds.has(suggestedId) ? db.collection("students").doc().id : suggestedId;
+        transaction.set(db.collection("students").doc(id), {
+          rollNumber,
           name,
           active: true,
           createdAt: firebase.firestore.FieldValue.serverTimestamp(),
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
+        });
       });
-      transaction.set(metaRef, {
+      transaction.set(markerRef, {
         seeded: true,
         seededAt: firebase.firestore.FieldValue.serverTimestamp()
       });
@@ -166,133 +345,290 @@
   }
 
   function startListeners() {
-    unsubscribe.forEach(fn => fn());
+    unsubscribe.forEach(stop => stop());
     unsubscribe = [];
     loadedCollections.clear();
-    $("syncStatus").textContent = "Connecting to shared register...";
-    unsubscribe.push(db.collection("students").where("active", "==", true).orderBy("rollNumber").onSnapshot(snapshot => {
-      students = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      $("studentCount").textContent = students.length;
+    dataReady = false;
+    $("syncStatus").textContent = "Connecting…";
+    $("syncStatus").classList.add("inactive");
+    const options = { includeMetadataChanges: true };
+
+    unsubscribe.push(db.collection("students").orderBy("rollNumber").onSnapshot(options, snapshot => {
+      if (snapshot.metadata.fromCache) {
+        $("syncStatus").textContent = "Waiting…";
+        return;
+      }
+      allStudents = snapshot.docs.map(document => ({ id: document.id, ...document.data() }));
+      students = allStudents.filter(student => student.active !== false);
       renderStudents();
-      renderAttendanceList();
+      if (!attendanceDirty && !attendanceExists) {
+        attendanceRoster = new Map(students.map(student => [student.id, studentSnapshot(student)]));
+        renderAttendanceList();
+        updatePresentTotal();
+      }
       renderWinnerList();
-      markCollectionLoaded("students", snapshot);
+      markCollectionLoaded("students");
     }, handleSnapshotError));
 
-    unsubscribe.push(db.collection("attendance").orderBy("date", "desc").onSnapshot(snapshot => {
-      attendanceRecords = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      const latest = attendanceRecords[0];
-      $("latestDate").textContent = latest ? latest.date : "Not recorded";
-      $("latestCount").textContent = latest ? latest.totalPresent : "—";
+    unsubscribe.push(db.collection("attendance").orderBy("date", "desc").onSnapshot(options, snapshot => {
+      if (snapshot.metadata.fromCache) return;
+      attendanceRecords = snapshot.docs.map(document => ({ id: document.id, ...document.data() }));
       renderHistory();
-      markCollectionLoaded("attendance", snapshot);
+      renderDashboard();
+      markCollectionLoaded("attendance");
     }, handleSnapshotError));
 
-    unsubscribe.push(db.collection("games").orderBy("date", "desc").onSnapshot(snapshot => {
-      games = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      renderGames();
-      markCollectionLoaded("games", snapshot);
+    unsubscribe.push(db.collection("games").orderBy("date", "desc").onSnapshot(options, snapshot => {
+      if (snapshot.metadata.fromCache) return;
+      games = snapshot.docs.map(document => ({ id: document.id, ...document.data() }));
+      renderGameRecords();
+      renderDashboard();
+      markCollectionLoaded("games");
     }, handleSnapshotError));
   }
 
-  function markCollectionLoaded(name, snapshot) {
-    if (snapshot.metadata.fromCache) {
-      $("syncStatus").textContent = "Offline · showing cached register";
-      return;
-    }
+  function markCollectionLoaded(name) {
     loadedCollections.add(name);
-    $("syncStatus").textContent = loadedCollections.size === 3
-      ? "Connected · live sync"
-      : `Syncing shared data · ${loadedCollections.size}/3`;
+    if (loadedCollections.size === 3) {
+      dataReady = true;
+      $("syncStatus").textContent = "Active";
+      $("syncStatus").classList.remove("inactive");
+      renderDashboard();
+      try {
+        sessionStorage.removeItem("firestore-assertion-recovery");
+      } catch (error) {
+        console.warn("Could not clear the Firestore recovery guard", error);
+      }
+      if (!attendanceDateLoaded) {
+        loadAttendanceDate($("attendanceDate").value || today())
+          .catch(error => reportError("Could not load attendance", error));
+      }
+    } else {
+      $("syncStatus").textContent = "Loading…";
+    }
+    $("saveAttendanceButton").disabled = !dataReady || attendanceLoading;
+    $("exportBackupButton").disabled = !dataReady;
+    renderGameRecords();
   }
 
   function handleSnapshotError(error) {
-    $("syncStatus").textContent = "Sync error";
-    reportError("Live sync failed", error);
+    dataReady = false;
+    $("syncStatus").textContent = "Connection error";
+    $("syncStatus").classList.add("inactive");
+    $("saveAttendanceButton").disabled = true;
+    $("exportBackupButton").disabled = true;
+    $("saveGameRecordsButton").disabled = true;
+    renderDashboard();
+    reportError("Live data could not be refreshed", error);
   }
 
-  window.addEventListener("offline", () => { $("syncStatus").textContent = "Offline · changes will sync later"; });
+  window.addEventListener("offline", () => {
+    dataReady = false;
+    $("syncStatus").textContent = "Offline · changes cannot be saved";
+    $("syncStatus").classList.add("inactive");
+    $("saveAttendanceButton").disabled = true;
+    $("exportBackupButton").disabled = true;
+    $("saveGameRecordsButton").disabled = true;
+    renderDashboard();
+  });
   window.addEventListener("online", () => {
-    if (auth.currentUser && initializingUid !== auth.currentUser.uid) initializeSession(auth.currentUser);
+    if (auth.currentUser) window.location.reload();
+  });
+  window.addEventListener("beforeunload", event => {
+    if (!isGameChangesDirty()) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+  window.addEventListener("unhandledrejection", event => {
+    if (recoverFirestoreClient(event.reason)) event.preventDefault();
+  });
+  window.addEventListener("error", event => {
+    if (recoverFirestoreClient(event.error || event.message)) event.preventDefault();
   });
 
-  function reportError(action, error) {
-    const message = error && error.message ? error.message : "Unexpected error";
-    $("toast").textContent = `${action}: ${message}`;
-    $("toast").classList.remove("hidden");
-    window.clearTimeout(reportError.timeout);
-    reportError.timeout = window.setTimeout(() => $("toast").classList.add("hidden"), 8000);
-    console.error(action, error);
+  function studentSnapshot(student) {
+    return { id: student.id, rollNumber: student.rollNumber, name: student.name };
+  }
+
+  function renderDashboard() {
+    renderSessionOptions();
+    const date = $("overviewDateSelect").value || today();
+    const record = attendanceRecords.find(item => item.date === date);
+    const datedGames = games.filter(game => game.date === date);
+    const total = record?.totalStudents ?? record?.attendance?.length ?? students.length;
+    const present = record?.totalPresent ?? record?.students?.length ??
+      record?.attendance?.filter(student => student.status === "present").length ?? 0;
+    const absent = !record
+      ? students.length
+      : record.totalAbsent ?? (Array.isArray(record.attendance) ? Math.max(0, total - present) : null);
+    const winnerCount = datedGames.reduce((count, game) => count + (game.winners?.length || 0), 0);
+    $("overviewSummaryDate").textContent = formatSessionDate(date);
+    $("overviewPresent").textContent = String(present);
+    $("overviewUnmarked").textContent = absent === null ? "—" : String(absent);
+    $("overviewWinners").textContent = String(winnerCount);
+    $("overviewAttendanceCount").textContent = record
+      ? `${present} / ${total} present`
+      : `${students.length} students ready`;
+    $("overviewWinnerCount").textContent = winnerCount
+      ? `${winnerCount} winner${winnerCount === 1 ? "" : "s"} logged`
+      : "No winners logged";
+    $("overviewAttendancePdf").disabled = !record || !dataReady;
+    $("overviewWinnersPdf").disabled = !datedGames.length || !dataReady;
+    renderOverviewRecords(record, datedGames);
+  }
+
+  function renderSessionOptions() {
+    const select = $("overviewDateSelect");
+    const selected = select.value || today();
+    const dates = new Set([today(), selected, ...attendanceRecords.map(record => record.date), ...games.map(game => game.date)]);
+    const sortedDates = [...dates].filter(Boolean).sort((left, right) => String(right).localeCompare(String(left)));
+    select.innerHTML = sortedDates.map(date => `<option value="${escapeHtml(date)}">${escapeHtml(sessionLabel(date))}</option>`).join("");
+    select.value = dates.has(selected) ? selected : today();
+  }
+
+  function sessionLabel(date) {
+    const [year, month, day] = date.split("-").map(Number);
+    const localDate = new Date(year, month - 1, day, 12);
+    const displayDate = localDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    const utcDate = new Date(Date.UTC(year, month - 1, day));
+    const weekday = (utcDate.getUTCDay() + 6) % 7;
+    utcDate.setUTCDate(utcDate.getUTCDate() - weekday + 3);
+    const firstThursday = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 4));
+    const firstWeekday = (firstThursday.getUTCDay() + 6) % 7;
+    firstThursday.setUTCDate(firstThursday.getUTCDate() - firstWeekday + 3);
+    const week = 1 + Math.round((utcDate - firstThursday) / 604800000);
+    return `Bal Sabha — ${displayDate} (Week ${week})`;
+  }
+
+  function formatSessionDate(date) {
+    const [year, month, day] = date.split("-").map(Number);
+    return new Date(year, month - 1, day, 12).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric"
+    });
+  }
+
+  function renderOverviewRecords(record, datedGames) {
+    const attendancePanel = $("overviewAttendanceRoster");
+    if (!record) {
+      attendancePanel.innerHTML = '<p class="empty-cell">No attendance has been saved for this Sabha yet.</p>';
+    } else {
+      const roster = Array.isArray(record.attendance)
+        ? record.attendance
+        : (record.students || []).map(student => ({ ...student, status: "present" }));
+      const legacyNote = Array.isArray(record.attendance)
+        ? ""
+        : '<p class="muted legacy-note">This older record contains present students only.</p>';
+      attendancePanel.innerHTML = `${legacyNote}${roster.length ? roster.map(student => `
+        <div class="overview-row">
+          <div><strong>${escapeHtml(student.name || "Unknown student")}</strong><small>Roll ${escapeHtml(student.rollNumber ?? "—")}</small></div>
+          <span class="status-pill ${student.status === "present" ? "active" : "neutral"}">${student.status === "present" ? "Present" : "Absent"}</span>
+        </div>`).join("") : '<p class="empty-cell">No saved student details are available for this date.</p>'}`;
+    }
+
+    $("overviewWinnersRoster").innerHTML = datedGames.length ? datedGames.map(game => `
+      <article class="overview-game">
+        <h3>${escapeHtml(game.name || "Game")}</h3>
+        ${(game.winners || []).map(winner => `
+          <div class="overview-row winner-row">
+            <div><strong>${escapeHtml(winner.name || "Unknown student")}</strong><small>Roll ${escapeHtml(winner.rollNumber ?? "—")}</small></div>
+            ${game.position ? `<span class="status-pill winner-pill">${escapeHtml(game.position)}</span>` : ""}
+          </div>`).join("") || '<p class="muted">No winners recorded.</p>'}
+        ${game.remarks ? `<p class="overview-game-remarks">${escapeHtml(game.remarks)}</p>` : ""}
+      </article>`).join("") : '<p class="empty-cell">No game winners have been saved for this Sabha.</p>';
+  }
+
+  function selectOverviewTab(tab) {
+    const attendanceSelected = tab === "attendance";
+    $("overviewAttendanceTab").classList.toggle("active", attendanceSelected);
+    $("overviewAttendanceTab").setAttribute("aria-selected", String(attendanceSelected));
+    $("overviewWinnersTab").classList.toggle("active", !attendanceSelected);
+    $("overviewWinnersTab").setAttribute("aria-selected", String(!attendanceSelected));
+    $("overviewAttendancePanel").classList.toggle("hidden", !attendanceSelected);
+    $("overviewAttendancePanel").hidden = !attendanceSelected;
+    $("overviewWinnersPanel").classList.toggle("hidden", attendanceSelected);
+    $("overviewWinnersPanel").hidden = attendanceSelected;
   }
 
   function renderStudents() {
-    const term = ($("studentSearch").value || "").trim().toLowerCase();
-    const visible = students.filter(student =>
-      String(student.rollNumber).includes(term) || student.name.toLowerCase().includes(term)
+    const term = $("studentSearch").value.trim().toLowerCase();
+    const showArchived = $("showArchivedStudents").checked;
+    const visible = allStudents.filter(student =>
+      (showArchived || student.active !== false) &&
+      (String(student.rollNumber).includes(term) || student.name.toLowerCase().includes(term))
     );
-    $("studentsTotal").textContent = students.length + " students";
+    $("studentsTotal").textContent = `${students.length} active student${students.length === 1 ? "" : "s"}`;
     $("studentRows").innerHTML = visible.map(student => `
-      <tr>
+      <tr class="${student.active === false ? "archived-row" : ""}">
         <td>${escapeHtml(student.rollNumber)}</td>
         <td>${escapeHtml(student.name)}</td>
+        <td><span class="status-pill ${student.active === false ? "archived" : "active"}">${student.active === false ? "Archived" : "Active"}</span></td>
         <td><div class="row-actions">
-          <button class="secondary" data-edit-student="${escapeHtml(student.id)}">Edit</button>
-          <button class="danger" data-delete-student="${escapeHtml(student.id)}">Delete</button>
+          <button class="secondary" data-edit-student="${escapeHtml(student.id)}" type="button">Edit</button>
+          <button class="secondary" data-toggle-student="${escapeHtml(student.id)}" type="button">${student.active === false ? "Restore" : "Archive"}</button>
         </div></td>
       </tr>`).join("");
+    if (!visible.length) {
+      $("studentRows").innerHTML = '<tr><td colspan="4" class="empty-cell">No students match this search.</td></tr>';
+    }
   }
 
   $("studentSearch").addEventListener("input", renderStudents);
+  $("showArchivedStudents").addEventListener("change", renderStudents);
   $("addStudentButton").addEventListener("click", () => openStudentDialog());
   $("cancelStudentButton").addEventListener("click", () => $("studentDialog").close());
+  $("studentRows").addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.dataset.editStudent) openStudentDialog(button.dataset.editStudent);
+    if (button.dataset.toggleStudent) toggleStudent(button.dataset.toggleStudent)
+      .catch(error => reportError("Could not update student", error));
+  });
 
   function openStudentDialog(studentId) {
     editingStudentId = studentId || null;
-    const student = studentId ? students.find(item => item.id === studentId) : null;
-    $("studentDialogTitle").textContent = student ? "Edit Student" : "Add Student";
+    const student = studentId ? allStudents.find(item => item.id === studentId) : null;
+    $("studentDialogTitle").textContent = student ? "Edit student" : "Add student";
     $("studentRoll").value = student ? student.rollNumber : nextRollNumber();
     $("studentName").value = student ? student.name : "";
     $("studentDialog").showModal();
   }
 
   function nextRollNumber() {
-    const used = new Set(students.map(student => Number(student.rollNumber)));
-    let roll = 1;
-    while (used.has(roll)) roll++;
-    return roll;
+    const used = new Set(allStudents.map(student => Number(student.rollNumber)));
+    let rollNumber = 1;
+    while (used.has(rollNumber)) rollNumber++;
+    return rollNumber;
   }
-
-  $("studentRows").addEventListener("click", event => {
-    const editId = event.target.dataset.editStudent;
-    const deleteId = event.target.dataset.deleteStudent;
-    if (editId) openStudentDialog(editId);
-    if (deleteId) deleteStudent(deleteId);
-  });
 
   $("studentForm").addEventListener("submit", async event => {
     event.preventDefault();
     const rollNumber = Number($("studentRoll").value);
     const name = $("studentName").value.trim();
     if (!name || !Number.isInteger(rollNumber) || rollNumber < 1) return;
-    const duplicate = students.find(student =>
-      student.rollNumber === rollNumber && student.id !== editingStudentId
+    const duplicate = allStudents.find(student =>
+      Number(student.rollNumber) === rollNumber && student.id !== editingStudentId
     );
     if (duplicate) {
-      alert("That roll number is already in use.");
+      reportError("Student was not saved", new Error("That roll number is already assigned."));
       return;
     }
-    const id = editingStudentId || String(rollNumber).padStart(3, "0");
+    if (!dataReady) {
+      reportError("Student was not saved", new Error("Wait for the shared register to connect, then retry."));
+      return;
+    }
     $("saveStudentButton").disabled = true;
     try {
-      const ref = db.collection("students").doc(id);
-      const existing = editingStudentId ? await ref.get() : null;
-      await ref.set({
+      const student = editingStudentId ? allStudents.find(item => item.id === editingStudentId) : null;
+      const id = editingStudentId || db.collection("students").doc().id;
+      await db.collection("students").doc(id).set({
         rollNumber,
         name,
-        active: true,
+        active: student ? student.active !== false : true,
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
         updatedBy: displayName(),
-        createdAt: existing?.data()?.createdAt || firebase.firestore.FieldValue.serverTimestamp()
+        createdAt: student?.createdAt || firebase.firestore.FieldValue.serverTimestamp()
       }, { merge: true });
       $("studentDialog").close();
     } catch (error) {
@@ -302,401 +638,790 @@
     }
   });
 
-  async function deleteStudent(id) {
-    const student = students.find(item => item.id === id);
-    if (!student || !confirm(`Delete ${student.name}? Previous attendance and game history will be preserved.`)) return;
-    try {
-      await db.collection("students").doc(id).set({
-        active: false,
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        updatedBy: displayName()
-      }, { merge: true });
-    } catch (error) {
-      reportError("Could not delete student", error);
+  async function toggleStudent(id) {
+    const student = allStudents.find(item => item.id === id);
+    if (!student) return;
+    const restore = student.active === false;
+    if (restore && allStudents.some(item => item.id !== id && Number(item.rollNumber) === Number(student.rollNumber))) {
+      throw new Error("This roll number is already assigned to another student.");
     }
+    const action = restore ? "restore" : "archive";
+    if (!confirm(`${action === "archive" ? "Archive" : "Restore"} ${student.name}? Historical attendance will be preserved.`)) return;
+    await db.collection("students").doc(id).set({
+      active: restore,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedBy: displayName()
+    }, { merge: true });
   }
 
-  $("attendanceDate").addEventListener("change", () => loadAttendanceDate($("attendanceDate").value).catch(error => reportError("Could not load attendance", error)));
+  $("attendanceDate").addEventListener("change", () => {
+    const nextDate = $("attendanceDate").value;
+    if (attendanceDirty && !confirm("Discard the unsaved attendance changes?")) {
+      $("attendanceDate").value = attendanceDateLoaded || today();
+      return;
+    }
+    loadAttendanceDate(nextDate).catch(error => reportError("Could not load attendance", error));
+  });
+  $("retryAttendanceLoadButton").addEventListener("click", () => {
+    loadAttendanceDate($("attendanceDate").value)
+      .catch(error => reportError("Could not load attendance", error));
+  });
   $("attendanceSearch").addEventListener("input", renderAttendanceList);
 
   async function loadAttendanceDate(date) {
-    if (!date) return;
-    const requestSequence = ++attendanceLoadSequence;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const requestDate = date;
     attendanceLoading = true;
+    attendanceLoadFailed = true;
     setAttendanceControlsDisabled(true);
-    $("attendanceStatus").textContent = "Loading saved attendance...";
+    $("attendanceStatus").textContent = "Checking saved attendance…";
+    $("retryAttendanceLoadButton").classList.add("hidden");
+    attendanceRoster.clear();
+    attendanceSelection.clear();
+    attendanceExists = false;
+    attendanceLegacyReadOnly = false;
+    legacyAttendanceCounts = null;
+    renderAttendanceList();
+    updatePresentTotal();
     try {
-      const doc = await db.collection("attendance").doc(date).get();
-      if (requestSequence !== attendanceLoadSequence || $("attendanceDate").value !== date) return;
-      attendanceSelection = new Set(doc.exists ? doc.data().studentIds || [] : []);
-      const savedStudents = doc.exists ? doc.data().students || [] : [];
-      attendanceSnapshots = new Map(savedStudents.map(student => [student.id, student]));
-      $("attendanceStatus").textContent = doc.exists ? `Saved · ${doc.data().totalPresent} present` : "Not Recorded";
-    } finally {
-      if (requestSequence === attendanceLoadSequence) {
-        attendanceLoading = false;
-        setAttendanceControlsDisabled(false);
-        renderAttendanceList();
-        updatePresentTotal();
+      const record = await getFirestoreDocument("attendance", requestDate);
+      if ($("attendanceDate").value !== requestDate) return;
+      attendanceExists = Boolean(record);
+      attendanceLegacyReadOnly = Boolean(record && !Array.isArray(record.attendance));
+      legacyAttendanceCounts = attendanceLegacyReadOnly ? {
+        present: record.totalPresent ?? record.students?.length ?? null,
+        absent: record.totalAbsent ?? null,
+        total: record.totalStudents ?? null
+      } : null;
+      attendanceRevision = Number(record?.revision || 0);
+      attendanceCreatedAt = record?.createdAt || null;
+      attendanceUpdatedAt = record?.updatedAt || null;
+      attendanceDateLoaded = requestDate;
+      attendanceLoadFailed = false;
+      attendanceDirty = false;
+      if (record) {
+        const storedRoster = Array.isArray(record.attendance) ? record.attendance : null;
+        if (storedRoster) {
+          attendanceRoster = new Map(storedRoster.map(student => [student.id, {
+            id: student.id,
+            rollNumber: student.rollNumber,
+            name: student.name,
+            status: student.status
+          }]));
+          attendanceSelection = new Set(storedRoster
+            .filter(student => student.status === "present")
+            .map(student => student.id));
+        } else {
+          const presentStudents = record.students || [];
+          const presentIds = new Set(record.studentIds || presentStudents.map(student => student.id));
+          const knownPresent = presentStudents.length
+            ? presentStudents
+            : students.filter(student => presentIds.has(student.id));
+          attendanceRoster = new Map(knownPresent.map(student => [student.id, {
+            ...studentSnapshot(student),
+            status: "present"
+          }]));
+          attendanceSelection = presentIds;
+        }
+        $("attendanceStatus").textContent = record.attendance
+          ? `Saved record · revision ${attendanceRevision} · edit and save to update`
+          : "Legacy record · absent student snapshots were not saved, so this record is read-only.";
+      } else {
+        attendanceLegacyReadOnly = false;
+        legacyAttendanceCounts = null;
+        attendanceRoster = new Map(students.map(student => [student.id, {
+          ...studentSnapshot(student),
+          status: "absent"
+        }]));
+        attendanceSelection = new Set();
+        $("attendanceStatus").textContent = "New date · unchecked students will be marked absent.";
       }
+      renderAttendanceList();
+      updatePresentTotal();
+      $("saveAttendanceButton").textContent = attendanceLegacyReadOnly
+        ? "Legacy record · read only"
+        : record ? "Save Changes" : "Save Attendance";
+    } catch (error) {
+      $("attendanceStatus").textContent = "Could not load this date. Retry before marking or saving attendance.";
+      $("retryAttendanceLoadButton").classList.remove("hidden");
+      throw error;
+    } finally {
+      attendanceLoading = false;
+      setAttendanceControlsDisabled(false);
     }
   }
 
   function setAttendanceControlsDisabled(disabled) {
     $("attendanceDate").disabled = disabled;
-    $("selectAllButton").disabled = disabled;
-    $("clearAllButton").disabled = disabled;
-    $("saveAttendanceButton").disabled = disabled;
-    $("attendanceList").querySelectorAll("input").forEach(input => { input.disabled = disabled; });
+    $("selectAllButton").disabled = disabled || attendanceLegacyReadOnly;
+    $("clearAllButton").disabled = disabled || attendanceLegacyReadOnly;
+    $("saveAttendanceButton").disabled = disabled || !dataReady || attendanceLoadFailed || attendanceLegacyReadOnly;
+    $("attendanceList").querySelectorAll("input").forEach(input => {
+      input.disabled = disabled || attendanceLegacyReadOnly;
+    });
   }
 
   function renderAttendanceList() {
-    const term = ($("attendanceSearch").value || "").trim().toLowerCase();
-    const visible = students.filter(student =>
+    const term = $("attendanceSearch").value.trim().toLowerCase();
+    const visible = [...attendanceRoster.values()].filter(student =>
       student.name.toLowerCase().includes(term) || String(student.rollNumber).includes(term)
     );
     $("attendanceList").innerHTML = visible.map(student => `
       <label class="check-row">
-        <input type="checkbox" data-id="${escapeHtml(student.id)}" ${attendanceSelection.has(student.id) ? "checked" : ""} ${attendanceLoading ? "disabled" : ""}>
-        <span><b>${escapeHtml(student.rollNumber)}</b> - ${escapeHtml(student.name)}</span>
+        <input type="checkbox" data-id="${escapeHtml(student.id)}" ${attendanceSelection.has(student.id) ? "checked" : ""} ${attendanceLoading || attendanceLegacyReadOnly ? "disabled" : ""}>
+        <span><b>${escapeHtml(student.rollNumber)}</b> · ${escapeHtml(student.name)}${students.some(active => active.id === student.id) ? "" : ' <small class="muted">(archived)</small>'}</span>
       </label>`).join("");
+    if (!visible.length) {
+      $("attendanceList").innerHTML = '<p class="empty-cell">No students match this search.</p>';
+    }
     $("attendanceList").querySelectorAll("input").forEach(input => input.addEventListener("change", () => {
       if (input.checked) attendanceSelection.add(input.dataset.id);
       else attendanceSelection.delete(input.dataset.id);
+      attendanceDirty = true;
       updatePresentTotal();
     }));
   }
 
   $("selectAllButton").addEventListener("click", () => {
-    students.forEach(student => attendanceSelection.add(student.id));
+    if (attendanceLegacyReadOnly) return;
+    attendanceRoster.forEach(student => attendanceSelection.add(student.id));
+    attendanceDirty = true;
     renderAttendanceList();
     updatePresentTotal();
   });
   $("clearAllButton").addEventListener("click", () => {
+    if (attendanceLegacyReadOnly) return;
     attendanceSelection.clear();
+    attendanceDirty = true;
     renderAttendanceList();
     updatePresentTotal();
   });
 
   function updatePresentTotal() {
-    const activePresent = students.filter(student => attendanceSelection.has(student.id)).length;
-    $("presentTotal").textContent = `${attendanceSelection.size} present · ${Math.max(students.length - activePresent, 0)} absent`;
+    if (attendanceLegacyReadOnly) {
+      $("presentTotal").textContent = `${legacyAttendanceCounts?.present ?? attendanceSelection.size} present · ${legacyAttendanceCounts?.absent ?? "—"} absent · ${legacyAttendanceCounts?.total ?? "—"} total`;
+      return;
+    }
+    const total = attendanceRoster.size;
+    const present = [...attendanceSelection].filter(id => attendanceRoster.has(id)).length;
+    $("presentTotal").textContent = `${present} present · ${total - present} absent · ${total} total`;
   }
 
-  $("saveAttendanceButton").addEventListener("click", () => saveAttendance().catch(error => reportError("Could not save attendance", error)));
+  $("saveAttendanceButton").addEventListener("click", () => {
+    saveAttendance().catch(error => reportError("Attendance was not saved", error));
+  });
+
   async function saveAttendance() {
     const date = $("attendanceDate").value;
-    if (!date) return alert("Select an attendance date.");
-    if (attendanceLoading) return;
+    if (!date) throw new Error("Choose an attendance date.");
+    if (attendanceLegacyReadOnly) throw new Error("This older record cannot be edited safely because it has no absent-student snapshot.");
+    if (!dataReady || attendanceLoading || attendanceLoadFailed || attendanceDateLoaded !== date) {
+      throw new Error("Wait for the selected date to load from the server, then retry.");
+    }
     attendanceLoading = true;
     setAttendanceControlsDisabled(true);
-    const saveButton = $("saveAttendanceButton");
-    saveButton.textContent = "Saving...";
-    const selectedIds = [...attendanceSelection];
-    const snapshots = selectedIds.map(id => {
-      const currentStudent = students.find(item => item.id === id);
-      const previousSnapshot = attendanceSnapshots.get(id);
-      const student = previousSnapshot || currentStudent;
-      return student ? { id, rollNumber: student.rollNumber, name: student.name } : null;
-    }).filter(Boolean);
+    const button = $("saveAttendanceButton");
+    button.textContent = "Saving…";
+    const roster = [...attendanceRoster.values()].map(student => ({
+      id: student.id,
+      rollNumber: student.rollNumber,
+      name: student.name,
+      status: attendanceSelection.has(student.id) ? "present" : "absent"
+    }));
+    const presentStudents = roster.filter(student => student.status === "present");
+    const expectedExists = attendanceExists;
+    const expectedRevision = attendanceRevision;
+    const expectedUpdatedAt = timestampMillis(attendanceUpdatedAt);
+    const previousCreatedAt = attendanceCreatedAt;
+    const ref = db.collection("attendance").doc(date);
     try {
-      const ref = db.collection("attendance").doc(date);
-      const existing = await ref.get();
-      await ref.set({
-        date,
-        dateId: date,
-        studentIds: snapshots.map(item => item.id),
-        students: snapshots,
-        rollNumbers: snapshots.map(item => item.rollNumber),
-        names: snapshots.map(item => item.name),
-        totalPresent: snapshots.length,
-        createdAt: existing.exists ? existing.data().createdAt || firebase.firestore.FieldValue.serverTimestamp() : firebase.firestore.FieldValue.serverTimestamp(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        savedBy: existing.exists ? existing.data().savedBy || displayName() : displayName(),
-        updatedBy: displayName()
+      const revision = await db.runTransaction(async transaction => {
+        const snapshot = await transaction.get(ref);
+        const existing = snapshot.exists ? snapshot.data() : null;
+        const actualRevision = Number(existing?.revision || 0);
+        const actualUpdatedAt = timestampMillis(existing?.updatedAt);
+        const timestampChanged = (expectedUpdatedAt === null) !== (actualUpdatedAt === null) ||
+          (expectedUpdatedAt !== null && actualUpdatedAt !== null && expectedUpdatedAt !== actualUpdatedAt);
+        if (snapshot.exists !== expectedExists || actualRevision !== expectedRevision || timestampChanged) {
+          const conflict = new Error("Another user changed this date after you loaded it. Reload the record before saving again.");
+          conflict.code = "attendance-conflict";
+          throw conflict;
+        }
+        const nextRevision = actualRevision + 1;
+        transaction.set(ref, {
+          date,
+          dateId: date,
+          attendance: roster,
+          students: presentStudents.map(({ id, rollNumber, name }) => ({ id, rollNumber, name })),
+          studentIds: presentStudents.map(student => student.id),
+          rollNumbers: presentStudents.map(student => student.rollNumber),
+          names: presentStudents.map(student => student.name),
+          totalStudents: roster.length,
+          totalPresent: presentStudents.length,
+          totalAbsent: roster.length - presentStudents.length,
+          revision: nextRevision,
+          createdAt: existing?.createdAt || firebase.firestore.FieldValue.serverTimestamp(),
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          savedBy: existing?.savedBy || displayName(),
+          updatedBy: displayName()
+        });
+        return nextRevision;
       });
-      attendanceSnapshots = new Map(snapshots.map(student => [student.id, student]));
-      $("attendanceStatus").textContent = `Saved · ${snapshots.length} present`;
-      pendingAttendancePdfDate = date;
-      $("finishDayDialog").showModal();
+      attendanceExists = true;
+      attendanceLegacyReadOnly = false;
+      legacyAttendanceCounts = null;
+      attendanceRevision = revision;
+      attendanceCreatedAt = previousCreatedAt || new Date();
+      attendanceDateLoaded = date;
+      attendanceDirty = false;
+      const now = new Date();
+      attendanceUpdatedAt = now;
+      const committedRecord = {
+        id: date,
+        date,
+        attendance: roster,
+        students: presentStudents.map(({ id, rollNumber, name }) => ({ id, rollNumber, name })),
+        studentIds: presentStudents.map(student => student.id),
+        totalStudents: roster.length,
+        totalPresent: presentStudents.length,
+        totalAbsent: roster.length - presentStudents.length,
+        revision,
+        createdAt: attendanceCreatedAt,
+        updatedAt: now,
+        savedBy: displayName(),
+        updatedBy: displayName()
+      };
+      attendanceRecords = [committedRecord, ...attendanceRecords.filter(record => record.id !== date)]
+        .sort((left, right) => String(right.date).localeCompare(String(left.date)));
+      renderDashboard();
+      renderHistory();
+      $("attendanceStatus").textContent = `Saved to Firestore · revision ${revision}`;
+      reportInfo("Attendance saved. Its attendance-only PDF is available from the saved record.");
     } finally {
       attendanceLoading = false;
       setAttendanceControlsDisabled(false);
       renderAttendanceList();
-      saveButton.textContent = "Save & Finish Day";
+      button.textContent = attendanceExists ? "Save Changes" : "Save Attendance";
     }
   }
 
-  $("finishWithoutWinnerButton").addEventListener("click", async () => {
-    $("finishDayDialog").close();
-    const date = pendingAttendancePdfDate;
-    pendingAttendancePdfDate = null;
-    if (date) await generatePdf(date).catch(error => reportError("Could not create PDF", error));
-  });
-  $("addWinnerButton").addEventListener("click", () => {
-    const date = pendingAttendancePdfDate;
-    if (!date) return;
-    $("finishDayDialog").close();
-    openGameDialog(null, date);
-  });
-
-  async function generatePdf(date) {
-    if (!date) throw new Error("Select an attendance date.");
-    const docRef = await db.collection("attendance").doc(date).get();
-    if (!docRef.exists) throw new Error("Save attendance for this date before generating a PDF.");
-    const record = docRef.data();
-    const gameSnapshot = await db.collection("games").where("date", "==", date).get();
-    const datedGames = gameSnapshot.docs.map(doc => doc.data()).filter(game => game.winners?.length);
-    const { jsPDF } = window.jspdf;
-    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    let y = 20;
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(16);
-    pdf.text("PRESENT STUDENTS LIST", 105, y, { align: "center" });
-    y += 10;
-    pdf.setFontSize(11);
-    pdf.text("Attendance date: " + record.date, 14, y);
-    y += 8;
-    pdf.setFont("helvetica", "bold");
-    pdf.text("No.", 14, y);
-    pdf.text("Roll", 32, y);
-    pdf.text("Student name", 58, y);
-    y += 5;
-    pdf.line(14, y, 196, y);
-    y += 6;
-    pdf.setFont("helvetica", "normal");
-    record.students.forEach((student, index) => {
-      if (y > 275) {
-        pdf.addPage();
-        y = 20;
-      }
-      pdf.text(String(index + 1), 14, y);
-      pdf.text(String(student.rollNumber), 32, y);
-      pdf.text(student.name, 58, y);
-      y += 7;
-    });
-    if (y > 270) {
-      pdf.addPage();
-      y = 20;
-    }
-    y += 4;
-    pdf.setFont("helvetica", "bold");
-    pdf.text("Total present students: " + record.totalPresent, 14, y);
-    y += 12;
-
-    if (datedGames.length) {
-      if (y > 260) {
-        pdf.addPage();
-        y = 20;
-      }
-      pdf.setFontSize(13);
-      pdf.text("SABHA GAME WINNERS", 14, y);
-      y += 8;
-      pdf.setFontSize(10);
-      datedGames.forEach(game => {
-        if (y > 275) {
-          pdf.addPage();
-          y = 20;
-        }
-        pdf.setFont("helvetica", "bold");
-        pdf.text(game.name, 14, y);
-        y += 6;
-        pdf.setFont("helvetica", "normal");
-        game.winners.forEach(winner => {
-          if (y > 280) {
-            pdf.addPage();
-            y = 20;
-          }
-          const label = `${winner.rollNumber} - ${winner.name}${game.position ? ` (${game.position})` : ""}`;
-          pdf.text(label, 18, y);
-          y += 6;
-        });
-        y += 3;
-      });
-    }
-
-    const pageCount = pdf.getNumberOfPages();
-    for (let page = 1; page <= pageCount; page++) {
-      pdf.setPage(page);
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(8);
-      pdf.text(`Udaynagar Mandir BalSabha · ${date} · ${page}/${pageCount}`, 105, 289, { align: "center" });
-    }
-    pdf.save("Present-Students-" + record.date + ".pdf");
-  }
-
-  function renderHistory(filterDate) {
-    const filter = filterDate || $("historySearch").value;
-    const visible = attendanceRecords.filter(record => !filter || record.date === filter);
-    $("historyList").innerHTML = visible.length ? visible.map(record => `
-      <article class="record-card">
-        <h3>${escapeHtml(record.date)}</h3>
-        <p>${escapeHtml(record.totalPresent)} present students</p>
-        <p>Saved by: ${escapeHtml(record.savedBy || record.updatedBy || "Unknown")}</p>
-        <p>Last updated: ${formatTimestamp(record.updatedAt)}</p>
-        <div class="card-actions">
-          <button class="secondary" data-view-attendance="${escapeHtml(record.id)}">View Details</button>
-          <button class="secondary" data-edit-attendance="${escapeHtml(record.id)}">Edit</button>
-          <button class="primary" data-pdf-attendance="${escapeHtml(record.id)}">Generate PDF Again</button>
-        </div>
-      </article>`).join("") : '<div class="record-card"><p>No attendance records found.</p></div>';
-  }
-  $("historySearch").addEventListener("input", () => renderHistory());
+  $("historySearch").addEventListener("input", renderHistory);
   $("historyList").addEventListener("click", event => {
-    const viewId = event.target.dataset.viewAttendance;
-    const editId = event.target.dataset.editAttendance;
-    const pdfId = event.target.dataset.pdfAttendance;
-    if (viewId) showAttendanceDetails(viewId);
-    if (editId) editAttendance(editId).catch(error => reportError("Could not open attendance", error));
-    if (pdfId) generatePdf(pdfId).catch(error => reportError("Could not create PDF", error));
+    const button = event.target.closest("button");
+    if (!button) return;
+    const date = button.dataset.recordDate;
+    if (!date) return;
+    if (button.dataset.action === "view") showAttendanceDetails(date);
+    if (button.dataset.action === "edit") {
+      $("attendanceDate").value = date;
+      attendanceDirty = false;
+      loadAttendanceDate(date)
+        .then(() => showView("attendance"))
+        .catch(error => reportError("Could not open attendance", error));
+    }
+    if (button.dataset.action === "pdf") generatePdf(date).catch(error => reportError("Could not create PDF", error));
   });
 
-  function formatTimestamp(timestamp) {
-    if (!timestamp) return "Unknown";
-    const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
-    return isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
+  function renderHistory() {
+    const filter = $("historySearch").value;
+    const visible = attendanceRecords.filter(record => !filter || record.date === filter);
+    $("historyList").innerHTML = visible.length ? visible.map(record => {
+      const total = record.totalStudents ?? record.attendance?.length;
+      const absent = record.totalAbsent ?? (Number.isFinite(total) ? total - Number(record.totalPresent || 0) : null);
+      return `
+        <article class="record-card">
+          <div class="record-summary">
+            <div>
+              <h3>${escapeHtml(record.date)}</h3>
+              <p>${escapeHtml(record.totalPresent ?? record.students?.length ?? "—")} present · ${escapeHtml(absent ?? "—")} absent · ${escapeHtml(total ?? "—")} total</p>
+            </div>
+          </div>
+          <p>Saved by ${escapeHtml(record.updatedBy || record.savedBy || "Unknown")} · revision ${escapeHtml(record.revision || 0)}</p>
+          <div class="card-actions">
+            <button class="secondary" data-action="view" data-record-date="${escapeHtml(record.date)}" type="button">View</button>
+            <button class="secondary" data-action="edit" data-record-date="${escapeHtml(record.date)}" type="button">Edit</button>
+            <button class="primary" data-action="pdf" data-record-date="${escapeHtml(record.date)}" type="button">Download PDF</button>
+          </div>
+        </article>`;
+    }).join("") : '<p class="empty-cell">No attendance records found for this date.</p>';
   }
 
-  function showAttendanceDetails(dateId) {
-    const record = attendanceRecords.find(item => item.id === dateId);
+  function showAttendanceDetails(date) {
+    const record = attendanceRecords.find(item => item.date === date);
     if (!record) return;
-    $("detailsTitle").textContent = "Attendance - " + record.date;
+    $("detailsTitle").textContent = `Attendance · ${record.date}`;
+    let roster = record.attendance;
+    let legacyMessage = "";
+    if (!Array.isArray(roster)) {
+      roster = (record.students || []).map(student => ({ ...student, status: "present" }));
+      legacyMessage = '<p class="muted">This older record contains present students only; absent student names were not saved.</p>';
+    }
+    const rows = roster.map(student => `
+      <tr>
+        <td>${escapeHtml(student.rollNumber)}</td>
+        <td>${escapeHtml(student.name)}</td>
+        <td><span class="status-pill ${student.status === "present" ? "active" : "neutral"}">${student.status === "present" ? "Present" : "Absent"}</span></td>
+      </tr>`).join("");
     $("detailsBody").innerHTML = `
-      <p><b>Total present: ${record.totalPresent}</b></p>
-      <ol>${record.students.map(student => `<li>${escapeHtml(student.rollNumber)} - ${escapeHtml(student.name)}</li>`).join("")}</ol>`;
+      ${legacyMessage}
+      <p><b>${escapeHtml(record.totalPresent ?? record.students?.length ?? "—")} present</b> · ${escapeHtml(record.totalAbsent ?? "—")} absent · ${escapeHtml(record.totalStudents ?? record.attendance?.length ?? "—")} total</p>
+      <div class="table-wrap details-table"><table><thead><tr><th>Roll</th><th>Student</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     $("detailsDialog").showModal();
   }
   $("closeDetailsButton").addEventListener("click", () => $("detailsDialog").close());
 
-  async function editAttendance(dateId) {
-    if (!confirm("Edit this historical attendance record?")) return;
-    $("attendanceDate").value = dateId;
-    showView("attendance");
-    await loadAttendanceDate(dateId);
-  }
-
-  $("addGameButton").addEventListener("click", () => openGameDialog());
-  $("gameNameFilter").addEventListener("input", renderGames);
-  $("gameDateFilter").addEventListener("input", renderGames);
-  $("winnerSearch").addEventListener("input", renderWinnerList);
-  $("cancelGameButton").addEventListener("click", () => {
-    $("gameDialog").close();
-    if (pendingAttendancePdfDate) {
-      pendingAttendancePdfDate = null;
-      reportError("Game entry cancelled", new Error("Attendance is saved. You can download its PDF from Attendance History."));
-    }
-  });
-  let winnerSelection = new Set();
-
-  function openGameDialog(gameId, date) {
-    editingGameId = gameId || null;
-    const game = gameId ? games.find(item => item.id === gameId) : null;
-    winnerSelection = new Set(game?.winnerIds || []);
-    $("winnerSearch").value = "";
-    $("gameDialogTitle").textContent = game ? "Edit Game" : "Add Game";
-    $("gameName").value = game?.name || "";
-    $("gameDate").value = date || game?.date || today();
-    $("gamePosition").value = game?.position || "";
-    $("gameRemarks").value = game?.remarks || "";
-    renderWinnerList();
-    $("gameDialog").showModal();
-  }
-
   function renderWinnerList() {
-    const term = ($("winnerSearch").value || "").trim().toLowerCase();
-    const visible = students.filter(student => student.name.toLowerCase().includes(term) || String(student.rollNumber).includes(term));
+    const term = $("winnerSearch").value.trim().toLowerCase();
+    const visible = allStudents.filter(student =>
+      (student.active !== false || winnerSelection.has(student.id)) &&
+      (student.name.toLowerCase().includes(term) || String(student.rollNumber).includes(term))
+    );
     $("winnerList").innerHTML = visible.map(student => `
       <label class="check-row">
         <input type="checkbox" data-id="${escapeHtml(student.id)}" ${winnerSelection.has(student.id) ? "checked" : ""}>
-        <span>${escapeHtml(student.rollNumber)} - ${escapeHtml(student.name)}</span>
+        <span>${escapeHtml(student.rollNumber)} · ${escapeHtml(student.name)}${student.active === false ? ' <small class="muted">(archived)</small>' : ""}</span>
       </label>`).join("");
+    if (!visible.length) $("winnerList").innerHTML = '<p class="empty-cell">No students match this search.</p>';
     $("winnerList").querySelectorAll("input").forEach(input => input.addEventListener("change", () => {
       if (input.checked) winnerSelection.add(input.dataset.id);
       else winnerSelection.delete(input.dataset.id);
     }));
   }
 
-  $("gameForm").addEventListener("submit", async event => {
+  function openGameDialog(date, game = null, source = "") {
+    editingGameId = source === "saved" ? game.id : null;
+    editingGameDraftId = source === "draft" ? game.draftId : null;
+    $("gameForm").reset();
+    $("gameDate").value = game?.date || date || today();
+    $("gameName").value = game?.name || "";
+    $("gamePosition").value = game?.position || "";
+    $("gameRemarks").value = game?.remarks || "";
+    $("winnerSearch").value = "";
+    const winnerIds = game?.winnerIds?.length ? game.winnerIds : game?.winners?.map(winner => winner.id) || [];
+    winnerSelection = new Set(winnerIds);
+    $("gameDialogTitle").textContent = game ? "Edit game record" : "Add game";
+    $("saveGameButton").textContent = game ? "Save Game Changes" : "+ Add Game";
+    renderWinnerList();
+    $("gameDialog").showModal();
+  }
+
+  $("winnerSearch").addEventListener("input", renderWinnerList);
+  $("cancelGameButton").addEventListener("click", () => $("gameDialog").close());
+  $("gameForm").addEventListener("submit", event => {
     event.preventDefault();
+    try {
+      addGameToList();
+    } catch (error) {
+      reportError("Game was not added", error);
+    }
+  });
+
+  function addGameToList() {
     const name = $("gameName").value.trim();
     const date = $("gameDate").value;
-    if (!name || !date) return;
-    if (pendingAttendancePdfDate && winnerSelection.size === 0) {
-      reportError("Add at least one winner", new Error("For this finish-day step, choose a winner or cancel and download attendance only."));
+    if (!name || !date) throw new Error("Enter a game name.");
+    if (!winnerSelection.size) throw new Error("Select at least one winner.");
+    if (!dataReady) throw new Error("Wait for the shared register to connect, then retry.");
+    const winners = [...winnerSelection].map(id => {
+      const student = allStudents.find(item => item.id === id);
+      return student ? studentSnapshot(student) : null;
+    }).filter(Boolean);
+    if (!winners.length) throw new Error("The selected winner is no longer in the student register.");
+    const payload = {
+      name,
+      date,
+      position: $("gamePosition").value.trim(),
+      remarks: $("gameRemarks").value.trim(),
+      winnerIds: winners.map(winner => winner.id),
+      winners
+    };
+    if (editingGameDraftId) {
+      gameDrafts = gameDrafts.map(draft => draft.draftId === editingGameDraftId ? { ...payload, draftId: draft.draftId } : draft);
+    } else if (editingGameId) {
+      pendingGameUpdates.set(editingGameId, payload);
+    } else {
+      gameDraftSequence++;
+      gameDrafts.push({ ...payload, draftId: `draft-${Date.now()}-${gameDraftSequence}` });
+    }
+    editingGameId = null;
+    editingGameDraftId = null;
+    $("gameDialog").close();
+    renderGameRecords();
+    reportInfo("Game added to the list. Save Game Records to sync it with both users.");
+  }
+
+  function isGameChangesDirty() {
+    return gameDrafts.length > 0 || pendingGameUpdates.size > 0 || pendingGameDeletes.size > 0;
+  }
+
+  function clearGameChanges() {
+    gameDrafts = [];
+    pendingGameUpdates.clear();
+    pendingGameDeletes.clear();
+    renderGameRecords();
+  }
+
+  function gameEntryMarkup(game, source, pending = false) {
+    const winnerNames = (game.winners || []).map(winner => escapeHtml(winner.name || "Unknown student")).join(", ");
+    const detailLines = [
+      game.position ? `Position: ${escapeHtml(game.position)}` : "",
+      game.remarks ? `Remarks: ${escapeHtml(game.remarks)}` : ""
+    ].filter(Boolean);
+    const identity = source === "draft"
+      ? `data-draft-id="${escapeHtml(game.draftId)}"`
+      : `data-game-id="${escapeHtml(game.id)}"`;
+    return `
+      <article class="game-entry ${pending ? "pending" : ""}">
+        <div class="game-entry-heading">
+          <div>
+            <h4>${escapeHtml(game.name || "Game")}</h4>
+            <p>${source === "draft" ? `${escapeHtml(game.date)} · Not saved` : winnerNames || "No winners recorded"}</p>
+            ${source === "draft" ? `<p>${winnerNames || "No winners selected"}</p>` : ""}
+          </div>
+          <div class="game-entry-actions">
+            <button class="secondary" data-game-action="edit" data-game-source="${source}" ${identity} ${gameSaving ? "disabled" : ""} type="button">Edit</button>
+            <button class="danger" data-game-action="delete" data-game-source="${source}" ${identity} ${gameSaving ? "disabled" : ""} type="button">${source === "draft" ? "Remove" : "Delete"}</button>
+          </div>
+        </div>
+        ${detailLines.length ? `<p class="game-entry-details">${detailLines.join(" · ")}</p>` : ""}
+        ${source === "saved" && pending ? '<p class="game-entry-details">Edited · not saved yet</p>' : ""}
+      </article>`;
+  }
+
+  function renderAddedGames() {
+    const list = $("addedGamesList");
+    const sortedDrafts = [...gameDrafts].sort((left, right) => String(right.date).localeCompare(String(left.date)));
+    $("addedGamesHint").textContent = sortedDrafts.length
+      ? `${sortedDrafts.length} game${sortedDrafts.length === 1 ? "" : "s"} waiting to be saved.`
+      : "Games you add appear here until saved.";
+    list.innerHTML = sortedDrafts.length
+      ? `<div class="game-entry-list">${sortedDrafts.map(game => gameEntryMarkup(game, "draft", true)).join("")}</div>`
+      : '<p class="empty-cell">No games added yet. Choose + Add Game to start a separate game record.</p>';
+  }
+
+  function renderGameHistory() {
+    const grouped = new Map();
+    games.forEach(game => {
+      if (pendingGameDeletes.has(game.id)) return;
+      const visibleGame = pendingGameUpdates.get(game.id) ? { ...game, ...pendingGameUpdates.get(game.id) } : game;
+      if (!grouped.has(visibleGame.date)) grouped.set(visibleGame.date, []);
+      grouped.get(visibleGame.date).push({ ...visibleGame, id: game.id, hasPendingEdit: pendingGameUpdates.has(game.id) });
+    });
+    const dates = [...grouped.keys()].sort((left, right) => String(right).localeCompare(String(left)));
+    $("gameHistoryList").innerHTML = dates.length ? dates.map(date => {
+      const dateGames = grouped.get(date).sort((left, right) => String(left.name).localeCompare(String(right.name)));
+      return `
+        <article class="game-date-card">
+          <div class="section-heading">
+            <div><h3>${escapeHtml(date)}</h3><p>${dateGames.length} game${dateGames.length === 1 ? "" : "s"}</p></div>
+            <button class="secondary" data-game-action="pdf" data-game-date="${escapeHtml(date)}" ${gameSaving ? "disabled" : ""} type="button">Download PDF</button>
+          </div>
+          <div class="game-entry-list">
+            ${dateGames.map(game => gameEntryMarkup(game, "saved", game.hasPendingEdit)).join("")}
+          </div>
+        </article>`;
+    }).join("") : '<p class="empty-cell">No saved game records yet.</p>';
+  }
+
+  function renderGameRecords() {
+    if (!$("addedGamesList")) return;
+    renderAddedGames();
+    renderGameHistory();
+    $("addGameButton").disabled = gameSaving;
+    $("gameDateFilter").disabled = gameSaving;
+    const pendingCount = gameDrafts.length + pendingGameUpdates.size + pendingGameDeletes.size;
+    $("gameSaveStatus").textContent = pendingCount
+      ? `${pendingCount} unsaved change${pendingCount === 1 ? "" : "s"} · save to share with both users.`
+      : "No unsaved game changes.";
+    $("saveGameRecordsButton").disabled = !dataReady || gameSaving || pendingCount === 0;
+  }
+
+  $("addedGamesList").addEventListener("click", event => {
+    const button = event.target.closest("button[data-game-action]");
+    if (!button) return;
+    const draft = gameDrafts.find(item => item.draftId === button.dataset.draftId);
+    if (!draft) return;
+    if (button.dataset.gameAction === "edit") openGameDialog(draft.date, draft, "draft");
+    if (button.dataset.gameAction === "delete") {
+      if (!confirm(`Remove "${draft.name}" from the unsaved game list?`)) return;
+      gameDrafts = gameDrafts.filter(item => item.draftId !== draft.draftId);
+      renderGameRecords();
+    }
+  });
+
+  $("gameHistoryList").addEventListener("click", event => {
+    const button = event.target.closest("button[data-game-action]");
+    if (!button) return;
+    if (button.dataset.gameAction === "pdf") {
+      generateGamePdf(button.dataset.gameDate).catch(error => reportError("Could not create game winners PDF", error));
       return;
     }
-    const saveButton = $("saveGameButton");
-    saveButton.disabled = true;
-    const winnerIds = [...winnerSelection];
-    const winners = winnerIds.map(id => {
-      const student = students.find(item => item.id === id);
-      return student ? { id, rollNumber: student.rollNumber, name: student.name } : null;
-    }).filter(Boolean);
+    const game = games.find(item => item.id === button.dataset.gameId);
+    if (!game) return;
+    const visibleGame = pendingGameUpdates.has(game.id) ? { ...game, ...pendingGameUpdates.get(game.id) } : game;
+    if (button.dataset.gameAction === "edit") openGameDialog(visibleGame.date, visibleGame, "saved");
+    if (button.dataset.gameAction === "delete") {
+      if (!confirm(`Delete the "${visibleGame.name}" game record? This will be applied when you save game records.`)) return;
+      pendingGameDeletes.add(game.id);
+      pendingGameUpdates.delete(game.id);
+      renderGameRecords();
+    }
+  });
+
+  async function saveGameRecords() {
+    if (!dataReady) throw new Error("Wait for the shared register to connect, then retry.");
+    if (!isGameChangesDirty()) return;
+    const operationCount = gameDrafts.length + pendingGameUpdates.size + pendingGameDeletes.size;
+    if (operationCount > 500) throw new Error("Save at most 500 game changes at a time.");
+    gameSaving = true;
+    renderGameRecords();
     try {
-      const ref = editingGameId ? db.collection("games").doc(editingGameId) : db.collection("games").doc();
-      const existing = await ref.get();
-      await ref.set({
-        name,
-        date,
-        position: $("gamePosition").value.trim(),
-        remarks: $("gameRemarks").value.trim(),
-        winnerIds: winners.map(winner => winner.id),
-        winners,
-        createdAt: existing.exists ? existing.data().createdAt || firebase.firestore.FieldValue.serverTimestamp() : firebase.firestore.FieldValue.serverTimestamp(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        savedBy: existing.exists ? existing.data().savedBy || displayName() : displayName(),
-        updatedBy: displayName()
-      }, { merge: true });
-      $("gameDialog").close();
-      const attendanceDate = pendingAttendancePdfDate;
-      pendingAttendancePdfDate = null;
-      if (attendanceDate) await generatePdf(attendanceDate);
-    } catch (error) {
-      reportError("Could not save game", error);
+      const batch = db.batch();
+      const now = new Date();
+      const newGames = [];
+      for (const draft of gameDrafts) {
+        const ref = db.collection("games").doc();
+        const payload = {
+          name: draft.name,
+          date: draft.date,
+          position: draft.position || "",
+          remarks: draft.remarks || "",
+          winnerIds: draft.winnerIds,
+          winners: draft.winners,
+          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          savedBy: displayName(),
+          updatedBy: displayName()
+        };
+        batch.set(ref, payload);
+        newGames.push({ id: ref.id, ...draft, createdAt: now, updatedAt: now, savedBy: displayName(), updatedBy: displayName() });
+      }
+      for (const [id, update] of pendingGameUpdates) {
+          batch.update(db.collection("games").doc(id), {
+          ...update,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          updatedBy: displayName()
+          });
+      }
+      pendingGameDeletes.forEach(id => batch.delete(db.collection("games").doc(id)));
+      await batch.commit();
+      const deleted = pendingGameDeletes;
+      const updates = pendingGameUpdates;
+      games = games
+        .filter(game => !deleted.has(game.id))
+        .map(game => updates.has(game.id) ? { ...game, ...updates.get(game.id), updatedAt: now, updatedBy: displayName() } : game)
+        .concat(newGames)
+        .sort((left, right) => String(right.date).localeCompare(String(left.date)));
+      gameDrafts = [];
+      pendingGameUpdates = new Map();
+      pendingGameDeletes = new Set();
+      renderGameRecords();
+      reportInfo("Game records saved and shared successfully.");
     } finally {
-      saveButton.disabled = false;
-    }
-  });
-
-  $("gamesList").addEventListener("click", event => {
-    const editId = event.target.dataset.editGame;
-    const deleteId = event.target.dataset.deleteGame;
-    if (editId) openGameDialog(editId);
-    if (deleteId) deleteGame(deleteId).catch(error => reportError("Could not delete game", error));
-  });
-
-  async function deleteGame(id) {
-    const game = games.find(item => item.id === id);
-    if (!game || !confirm(`Delete the game "${game.name}"?`)) return;
-    try {
-      await db.collection("games").doc(id).delete();
-    } catch (error) {
-      reportError("Could not delete game", error);
+      gameSaving = false;
+      renderGameRecords();
     }
   }
 
-  function renderGames() {
-    const nameFilter = ($("gameNameFilter").value || "").trim().toLowerCase();
-    const dateFilter = $("gameDateFilter").value;
-    const visible = games.filter(game =>
-      (!nameFilter || game.name.toLowerCase().includes(nameFilter)) &&
-      (!dateFilter || game.date === dateFilter)
-    );
-    $("gamesList").innerHTML = visible.length ? visible.map(game => `
-      <article class="record-card">
-        <h3>${escapeHtml(game.name)} - ${escapeHtml(game.date)}</h3>
-        <p>${game.winners?.length ? "Winners: " + game.winners.map(winner => escapeHtml(winner.rollNumber) + " - " + escapeHtml(winner.name)).join(", ") : "No winners recorded"}</p>
-        ${game.position ? `<p>Position/rank: ${escapeHtml(game.position)}</p>` : ""}
-        ${game.remarks ? `<p>Remarks: ${escapeHtml(game.remarks)}</p>` : ""}
-        <div class="card-actions">
-          <button class="secondary" data-edit-game="${escapeHtml(game.id)}">Edit</button>
-          <button class="danger" data-delete-game="${escapeHtml(game.id)}">Delete</button>
-        </div>
-      </article>`).join("") : '<div class="record-card"><p>No games found.</p></div>';
+  async function generatePdf(date) {
+    const record = await getFirestoreDocument("attendance", date);
+    if (!record) throw new Error("No saved attendance exists for this date.");
+    const roster = Array.isArray(record.attendance) ? record.attendance : null;
+    const presentStudents = roster
+      ? roster.filter(student => student.status === "present")
+      : record.students || [];
+    const totalStudents = record.totalStudents ?? roster?.length ?? null;
+    const totalPresent = record.totalPresent ?? presentStudents.length;
+    const totalAbsent = record.totalAbsent ?? (Number.isFinite(totalStudents) ? totalStudents - totalPresent : null);
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+    const left = 16;
+    const right = 194;
+    let y = 19;
+
+    const heading = () => {
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(15);
+      pdf.text("Udaynagar Mandir BalSabha", 105, y, { align: "center" });
+      y += 8;
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(10);
+      pdf.text("Attendance record", 105, y, { align: "center" });
+      y += 9;
+    };
+    const ensureSpace = amount => {
+      if (y + amount > 276) {
+        pdf.addPage();
+        y = 18;
+        heading();
+      }
+    };
+    heading();
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(11);
+    pdf.text(`Date: ${record.date}`, left, y);
+    y += 7;
+    pdf.setFont("helvetica", "normal");
+    pdf.text(`Total students: ${totalStudents ?? "Not available in legacy record"}`, left, y);
+    pdf.text(`Present: ${totalPresent}`, 94, y);
+    pdf.text(`Absent: ${totalAbsent ?? "Not available"}`, 145, y);
+    y += 9;
+    pdf.setFont("helvetica", "bold");
+    pdf.text("No.", left, y);
+    pdf.text("Roll", left + 18, y);
+    pdf.text("Student name", left + 44, y);
+    y += 3;
+    pdf.line(left, y, right, y);
+    y += 6;
+    pdf.setFont("helvetica", "normal");
+    for (const [index, student] of presentStudents.entries()) {
+      ensureSpace(7);
+      pdf.text(String(index + 1), left, y);
+      pdf.text(String(student.rollNumber ?? "—"), left + 18, y);
+      pdf.text(String(student.name || ""), left + 44, y);
+      y += 7;
+    }
+    const pageCount = pdf.getNumberOfPages();
+    for (let page = 1; page <= pageCount; page++) {
+      pdf.setPage(page);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.text(`${record.date} · ${page}/${pageCount}`, 105, 289, { align: "center" });
+    }
+    pdf.save(`Attendance-${record.date}.pdf`);
   }
+
+  async function generateGamePdf(date) {
+    const datedGames = (await queryFirestoreCollection("games"))
+      .filter(game => game.date === date)
+      .sort((left, right) => String(left.name).localeCompare(String(right.name)));
+    if (!datedGames.length) throw new Error("No saved game records exist for this date.");
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+    const left = 18;
+    const right = 192;
+    let y = 20;
+
+    const heading = () => {
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(16);
+      pdf.text("Udaynagar Mandir BalSabha", 105, y, { align: "center" });
+      y += 8;
+      pdf.setFontSize(12);
+      pdf.text("Sabha Game Winners", 105, y, { align: "center" });
+      y += 8;
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(10);
+      pdf.text(`Sabha date: ${date}`, 105, y, { align: "center" });
+      y += 11;
+    };
+    const ensureSpace = amount => {
+      if (y + amount > 276) {
+        pdf.addPage();
+        y = 18;
+        heading();
+      }
+    };
+    heading();
+    for (const [index, game] of datedGames.entries()) {
+      ensureSpace(20);
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(12);
+      const gameName = pdf.splitTextToSize(`${index + 1}. ${game.name || "Game"}`, right - left);
+      pdf.text(gameName, left, y);
+      y += gameName.length * 6 + 2;
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(10);
+      const winners = game.winners || [];
+      for (const winner of winners) {
+        const rank = game.position ? ` · ${game.position}` : "";
+        const winnerLines = pdf.splitTextToSize(`${winner.name || "Unknown student"}${rank}`, right - left - 6);
+        ensureSpace(winnerLines.length * 5 + 2);
+        pdf.text(winnerLines, left + 6, y);
+        y += winnerLines.length * 5 + 1;
+      }
+      if (!winners.length) {
+        ensureSpace(7);
+        pdf.text("No winners recorded", left + 6, y);
+        y += 6;
+      }
+      if (game.remarks) {
+        const remarks = pdf.splitTextToSize(`Remarks: ${game.remarks}`, right - left - 6);
+        ensureSpace(remarks.length * 5 + 2);
+        pdf.text(remarks, left + 6, y);
+        y += remarks.length * 5 + 2;
+      }
+      y += 4;
+      pdf.setDrawColor(220, 228, 224);
+      pdf.line(left, y, right, y);
+      y += 7;
+    }
+    const pageCount = pdf.getNumberOfPages();
+    for (let page = 1; page <= pageCount; page++) {
+      pdf.setPage(page);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.text(`${date} · ${page}/${pageCount}`, 105, 289, { align: "center" });
+    }
+    pdf.save(`Sabha-Game-Winners-${date}.pdf`);
+  }
+
+  $("exportBackupButton").addEventListener("click", () => {
+    exportBackup().catch(error => reportError("Could not export backup", error));
+  });
+
+  async function exportBackup() {
+    if (!dataReady) throw new Error("Wait for the shared register to connect before exporting.");
+    const [backupStudents, backupAttendance, backupGames] = await Promise.all([
+      queryFirestoreCollection("students"),
+      queryFirestoreCollection("attendance"),
+      queryFirestoreCollection("games")
+    ]);
+    const backup = {
+      exportedAt: new Date().toISOString(),
+      project: firebaseConfig.projectId,
+      students: backupStudents,
+      attendance: backupAttendance,
+      games: backupGames
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `udaynagar-mandir-backup-${today()}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function reportInfo(message) {
+    $("toast").textContent = message;
+    $("toast").classList.remove("hidden", "error-toast");
+    window.clearTimeout(reportError.timeout);
+    reportError.timeout = window.setTimeout(() => $("toast").classList.add("hidden"), 7000);
+  }
+
+  function formatTimestamp(value) {
+    const date = timestampValue(value);
+    if (!date) return "Unknown";
+    const parsed = date instanceof Date ? date : new Date(date);
+    return Number.isNaN(parsed.getTime()) ? "Unknown" : parsed.toLocaleString();
+  }
+
+  $("closeDetailsButton").addEventListener("click", () => $("detailsDialog").close());
 
   if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js")
-      .catch(error => reportError("Offline install could not be enabled", error)));
+    const appScope = new URL("./", location.href).href;
+    navigator.serviceWorker.getRegistrations()
+      .then(registrations => Promise.all(registrations
+        .filter(registration => registration.scope === appScope)
+        .map(registration => registration.unregister())))
+      .catch(error => console.warn("Could not unregister the old service worker", error));
+  }
+  if ("caches" in window) {
+    caches.keys()
+      .then(keys => Promise.all(keys
+        .filter(key => key.startsWith("balsabha-static-"))
+        .map(key => caches.delete(key))))
+      .catch(error => console.warn("Could not clear the old static cache", error));
   }
 })();
