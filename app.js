@@ -266,6 +266,7 @@
   });
 
   let initializingUid = null;
+  setLoginPending(true, "Checking your saved sign-in…", "Checking…");
   auth.onAuthStateChanged(async user => {
     if (!user) {
       clearGameChanges();
