@@ -13,8 +13,6 @@
   firebase.initializeApp(firebaseConfig);
   const auth = firebase.auth();
   const db = firebase.firestore();
-  db.settings({ ignoreUndefinedProperties: true });
-  db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
 
   const INITIAL_STUDENTS = [
     "Bavadiya Param","Aarav Viyani","Gondaliya Zenith","Harsoda Devya","Harsoda Krishiv",
@@ -34,9 +32,15 @@
   let students = [];
   let attendanceRecords = [];
   let games = [];
+  let attendanceSelection = new Set();
+  let attendanceSnapshots = new Map();
+  let attendanceLoading = false;
   let currentUser = null;
   let editingStudentId = null;
   let editingGameId = null;
+  let pendingAttendancePdfDate = null;
+  let attendanceLoadSequence = 0;
+  const loadedCollections = new Set();
   let unsubscribe = [];
 
   const $ = id => document.getElementById(id);
@@ -62,18 +66,14 @@
     button.addEventListener("click", () => {
       const name = button.dataset.nav;
       showView(name);
-      if (name === "attendance") loadAttendanceDate($("attendanceDate").value);
+      if (name === "attendance") loadAttendanceDate($("attendanceDate").value).catch(error => reportError("Could not load attendance", error));
       if (name === "history") renderHistory();
       if (name === "games") renderGames();
-      if (name === "pdf") $("pdfDate").value = $("attendanceDate").value || today();
     });
   });
-
-  $("themeButton").addEventListener("click", () => {
-    document.body.classList.toggle("dark");
-    localStorage.setItem("theme", document.body.classList.contains("dark") ? "dark" : "light");
+  $("retryConnectionButton").addEventListener("click", () => {
+    if (auth.currentUser) initializeSession(auth.currentUser);
   });
-  if (localStorage.getItem("theme") === "dark") document.body.classList.add("dark");
 
   $("loginForm").addEventListener("submit", async event => {
     event.preventDefault();
@@ -85,18 +85,30 @@
     }
   });
 
-  $("logoutButton").addEventListener("click", () => auth.signOut());
   $("topLogoutButton").addEventListener("click", () => auth.signOut());
 
+  let initializingUid = null;
   auth.onAuthStateChanged(async user => {
     if (!user) {
       currentUser = null;
+      initializingUid = null;
       $("loginView").classList.remove("hidden");
       $("mainView").classList.add("hidden");
       unsubscribe.forEach(fn => fn());
       unsubscribe = [];
+      loadedCollections.clear();
+      $("syncStatus").textContent = "Signed out";
       return;
     }
+    await initializeSession(user);
+  });
+
+  async function initializeSession(user) {
+    if (initializingUid === user.uid) return;
+    initializingUid = user.uid;
+    $("loginError").textContent = "";
+    $("retryConnectionButton").classList.add("hidden");
+    $("syncStatus").textContent = "Verifying access...";
     try {
       const allowed = await db.collection("authorisedUsers").doc(user.uid).get();
       if (!allowed.exists) {
@@ -111,13 +123,21 @@
       await seedStudents();
       startListeners();
       $("attendanceDate").value = today();
-      $("pdfDate").value = today();
+      await loadAttendanceDate(today());
       showView("dashboard");
     } catch (error) {
-      await auth.signOut();
-      $("loginError").textContent = "Unable to verify access: " + error.message;
+      initializingUid = null;
+      if (error.code === "permission-denied") {
+        await auth.signOut();
+        $("loginError").textContent = "This account is not authorised to access this register.";
+      } else {
+        $("loginError").textContent = "Could not connect to the register. Your sign-in is saved; check your internet and retry.";
+        $("retryConnectionButton").classList.remove("hidden");
+        $("syncStatus").textContent = "Connection required";
+        console.error("Session initialization failed", error);
+      }
     }
-  });
+  }
 
   async function seedStudents() {
     const metaRef = db.collection("meta").doc("initialSeed");
@@ -146,12 +166,17 @@
   }
 
   function startListeners() {
+    unsubscribe.forEach(fn => fn());
+    unsubscribe = [];
+    loadedCollections.clear();
+    $("syncStatus").textContent = "Connecting to shared register...";
     unsubscribe.push(db.collection("students").where("active", "==", true).orderBy("rollNumber").onSnapshot(snapshot => {
       students = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       $("studentCount").textContent = students.length;
       renderStudents();
       renderAttendanceList();
       renderWinnerList();
+      markCollectionLoaded("students", snapshot);
     }, handleSnapshotError));
 
     unsubscribe.push(db.collection("attendance").orderBy("date", "desc").onSnapshot(snapshot => {
@@ -160,27 +185,45 @@
       $("latestDate").textContent = latest ? latest.date : "Not recorded";
       $("latestCount").textContent = latest ? latest.totalPresent : "—";
       renderHistory();
+      markCollectionLoaded("attendance", snapshot);
     }, handleSnapshotError));
 
     unsubscribe.push(db.collection("games").orderBy("date", "desc").onSnapshot(snapshot => {
       games = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       renderGames();
+      markCollectionLoaded("games", snapshot);
     }, handleSnapshotError));
+  }
 
-    db.enableNetwork().catch(() => {});
+  function markCollectionLoaded(name, snapshot) {
+    if (snapshot.metadata.fromCache) {
+      $("syncStatus").textContent = "Offline · showing cached register";
+      return;
+    }
+    loadedCollections.add(name);
+    $("syncStatus").textContent = loadedCollections.size === 3
+      ? "Connected · live sync"
+      : `Syncing shared data · ${loadedCollections.size}/3`;
   }
 
   function handleSnapshotError(error) {
-    $("syncStatus").textContent = "Sync error: " + error.message;
+    $("syncStatus").textContent = "Sync error";
+    reportError("Live sync failed", error);
   }
 
-  db.collection("students").onSnapshot(() => {
-    $("syncStatus").textContent = "Synced";
-  }, error => {
-    $("syncStatus").textContent = navigator.onLine ? "Sync error" : "Offline - changes pending";
+  window.addEventListener("offline", () => { $("syncStatus").textContent = "Offline · changes will sync later"; });
+  window.addEventListener("online", () => {
+    if (auth.currentUser && initializingUid !== auth.currentUser.uid) initializeSession(auth.currentUser);
   });
-  window.addEventListener("offline", () => { $("syncStatus").textContent = "Offline - changes pending"; });
-  window.addEventListener("online", () => { $("syncStatus").textContent = "Back online - syncing"; });
+
+  function reportError(action, error) {
+    const message = error && error.message ? error.message : "Unexpected error";
+    $("toast").textContent = `${action}: ${message}`;
+    $("toast").classList.remove("hidden");
+    window.clearTimeout(reportError.timeout);
+    reportError.timeout = window.setTimeout(() => $("toast").classList.add("hidden"), 8000);
+    console.error(action, error);
+  }
 
   function renderStudents() {
     const term = ($("studentSearch").value || "").trim().toLowerCase();
@@ -201,6 +244,7 @@
 
   $("studentSearch").addEventListener("input", renderStudents);
   $("addStudentButton").addEventListener("click", () => openStudentDialog());
+  $("cancelStudentButton").addEventListener("click", () => $("studentDialog").close());
 
   function openStudentDialog(studentId) {
     editingStudentId = studentId || null;
@@ -227,7 +271,6 @@
 
   $("studentForm").addEventListener("submit", async event => {
     event.preventDefault();
-    if (event.submitter?.value !== "save") return;
     const rollNumber = Number($("studentRoll").value);
     const name = $("studentName").value.trim();
     if (!name || !Number.isInteger(rollNumber) || rollNumber < 1) return;
@@ -239,39 +282,72 @@
       return;
     }
     const id = editingStudentId || String(rollNumber).padStart(3, "0");
-    await db.collection("students").doc(id).set({
-      rollNumber,
-      name,
-      active: true,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      updatedBy: displayName(),
-      createdAt: editingStudentId ? (await db.collection("students").doc(id).get()).data()?.createdAt || firebase.firestore.FieldValue.serverTimestamp() : firebase.firestore.FieldValue.serverTimestamp()
-    }, { merge: true });
-    $("studentDialog").close();
+    $("saveStudentButton").disabled = true;
+    try {
+      const ref = db.collection("students").doc(id);
+      const existing = editingStudentId ? await ref.get() : null;
+      await ref.set({
+        rollNumber,
+        name,
+        active: true,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedBy: displayName(),
+        createdAt: existing?.data()?.createdAt || firebase.firestore.FieldValue.serverTimestamp()
+      }, { merge: true });
+      $("studentDialog").close();
+    } catch (error) {
+      reportError("Could not save student", error);
+    } finally {
+      $("saveStudentButton").disabled = false;
+    }
   });
 
   async function deleteStudent(id) {
     const student = students.find(item => item.id === id);
     if (!student || !confirm(`Delete ${student.name}? Previous attendance and game history will be preserved.`)) return;
-    await db.collection("students").doc(id).set({
-      active: false,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      updatedBy: displayName()
-    }, { merge: true });
+    try {
+      await db.collection("students").doc(id).set({
+        active: false,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedBy: displayName()
+      }, { merge: true });
+    } catch (error) {
+      reportError("Could not delete student", error);
+    }
   }
 
-  $("attendanceDate").addEventListener("change", () => loadAttendanceDate($("attendanceDate").value));
+  $("attendanceDate").addEventListener("change", () => loadAttendanceDate($("attendanceDate").value).catch(error => reportError("Could not load attendance", error)));
   $("attendanceSearch").addEventListener("input", renderAttendanceList);
 
   async function loadAttendanceDate(date) {
     if (!date) return;
-    const doc = await db.collection("attendance").doc(date).get();
-    const selected = new Set(doc.exists ? doc.data().studentIds || [] : []);
-    $("attendanceStatus").textContent = doc.exists ? `Saved - ${doc.data().totalPresent} present` : "Not Recorded";
-    $("attendanceList").querySelectorAll("input[type=checkbox]").forEach(input => {
-      input.checked = selected.has(input.dataset.id);
-    });
-    updatePresentTotal();
+    const requestSequence = ++attendanceLoadSequence;
+    attendanceLoading = true;
+    setAttendanceControlsDisabled(true);
+    $("attendanceStatus").textContent = "Loading saved attendance...";
+    try {
+      const doc = await db.collection("attendance").doc(date).get();
+      if (requestSequence !== attendanceLoadSequence || $("attendanceDate").value !== date) return;
+      attendanceSelection = new Set(doc.exists ? doc.data().studentIds || [] : []);
+      const savedStudents = doc.exists ? doc.data().students || [] : [];
+      attendanceSnapshots = new Map(savedStudents.map(student => [student.id, student]));
+      $("attendanceStatus").textContent = doc.exists ? `Saved · ${doc.data().totalPresent} present` : "Not Recorded";
+    } finally {
+      if (requestSequence === attendanceLoadSequence) {
+        attendanceLoading = false;
+        setAttendanceControlsDisabled(false);
+        renderAttendanceList();
+        updatePresentTotal();
+      }
+    }
+  }
+
+  function setAttendanceControlsDisabled(disabled) {
+    $("attendanceDate").disabled = disabled;
+    $("selectAllButton").disabled = disabled;
+    $("clearAllButton").disabled = disabled;
+    $("saveAttendanceButton").disabled = disabled;
+    $("attendanceList").querySelectorAll("input").forEach(input => { input.disabled = disabled; });
   }
 
   function renderAttendanceList() {
@@ -281,61 +357,96 @@
     );
     $("attendanceList").innerHTML = visible.map(student => `
       <label class="check-row">
-        <input type="checkbox" data-id="${escapeHtml(student.id)}">
+        <input type="checkbox" data-id="${escapeHtml(student.id)}" ${attendanceSelection.has(student.id) ? "checked" : ""} ${attendanceLoading ? "disabled" : ""}>
         <span><b>${escapeHtml(student.rollNumber)}</b> - ${escapeHtml(student.name)}</span>
       </label>`).join("");
-    $("attendanceList").querySelectorAll("input").forEach(input => input.addEventListener("change", updatePresentTotal));
+    $("attendanceList").querySelectorAll("input").forEach(input => input.addEventListener("change", () => {
+      if (input.checked) attendanceSelection.add(input.dataset.id);
+      else attendanceSelection.delete(input.dataset.id);
+      updatePresentTotal();
+    }));
   }
 
   $("selectAllButton").addEventListener("click", () => {
-    $("attendanceList").querySelectorAll("input").forEach(input => { input.checked = true; });
+    students.forEach(student => attendanceSelection.add(student.id));
+    renderAttendanceList();
     updatePresentTotal();
   });
   $("clearAllButton").addEventListener("click", () => {
-    $("attendanceList").querySelectorAll("input").forEach(input => { input.checked = false; });
+    attendanceSelection.clear();
+    renderAttendanceList();
     updatePresentTotal();
   });
 
   function updatePresentTotal() {
-    const count = $("attendanceList").querySelectorAll("input:checked").length;
-    $("presentTotal").textContent = count + " present";
+    const activePresent = students.filter(student => attendanceSelection.has(student.id)).length;
+    $("presentTotal").textContent = `${attendanceSelection.size} present · ${Math.max(students.length - activePresent, 0)} absent`;
   }
 
-  $("saveAttendanceButton").addEventListener("click", saveAttendance);
+  $("saveAttendanceButton").addEventListener("click", () => saveAttendance().catch(error => reportError("Could not save attendance", error)));
   async function saveAttendance() {
     const date = $("attendanceDate").value;
     if (!date) return alert("Select an attendance date.");
-    const selected = [...$("attendanceList").querySelectorAll("input:checked")];
-    const selectedIds = selected.map(input => input.dataset.id);
+    if (attendanceLoading) return;
+    attendanceLoading = true;
+    setAttendanceControlsDisabled(true);
+    const saveButton = $("saveAttendanceButton");
+    saveButton.textContent = "Saving...";
+    const selectedIds = [...attendanceSelection];
     const snapshots = selectedIds.map(id => {
-      const student = students.find(item => item.id === id);
-      return { id, rollNumber: student.rollNumber, name: student.name };
-    });
-    const existing = await db.collection("attendance").doc(date).get();
-    await db.collection("attendance").doc(date).set({
-      date,
-      dateId: date,
-      studentIds: selectedIds,
-      students: snapshots,
-      rollNumbers: snapshots.map(item => item.rollNumber),
-      names: snapshots.map(item => item.name),
-      totalPresent: snapshots.length,
-      createdAt: existing.exists ? existing.data().createdAt || firebase.firestore.FieldValue.serverTimestamp() : firebase.firestore.FieldValue.serverTimestamp(),
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      savedBy: displayName(),
-      updatedBy: displayName()
-    }, { merge: true });
-    $("attendanceStatus").textContent = `Saved - ${snapshots.length} present`;
+      const currentStudent = students.find(item => item.id === id);
+      const previousSnapshot = attendanceSnapshots.get(id);
+      const student = previousSnapshot || currentStudent;
+      return student ? { id, rollNumber: student.rollNumber, name: student.name } : null;
+    }).filter(Boolean);
+    try {
+      const ref = db.collection("attendance").doc(date);
+      const existing = await ref.get();
+      await ref.set({
+        date,
+        dateId: date,
+        studentIds: snapshots.map(item => item.id),
+        students: snapshots,
+        rollNumbers: snapshots.map(item => item.rollNumber),
+        names: snapshots.map(item => item.name),
+        totalPresent: snapshots.length,
+        createdAt: existing.exists ? existing.data().createdAt || firebase.firestore.FieldValue.serverTimestamp() : firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        savedBy: existing.exists ? existing.data().savedBy || displayName() : displayName(),
+        updatedBy: displayName()
+      });
+      attendanceSnapshots = new Map(snapshots.map(student => [student.id, student]));
+      $("attendanceStatus").textContent = `Saved · ${snapshots.length} present`;
+      pendingAttendancePdfDate = date;
+      $("finishDayDialog").showModal();
+    } finally {
+      attendanceLoading = false;
+      setAttendanceControlsDisabled(false);
+      renderAttendanceList();
+      saveButton.textContent = "Save & Finish Day";
+    }
   }
 
-  $("attendancePdfButton").addEventListener("click", () => generatePdf($("attendanceDate").value));
-  $("generatePdfButton").addEventListener("click", () => generatePdf($("pdfDate").value));
+  $("finishWithoutWinnerButton").addEventListener("click", async () => {
+    $("finishDayDialog").close();
+    const date = pendingAttendancePdfDate;
+    pendingAttendancePdfDate = null;
+    if (date) await generatePdf(date).catch(error => reportError("Could not create PDF", error));
+  });
+  $("addWinnerButton").addEventListener("click", () => {
+    const date = pendingAttendancePdfDate;
+    if (!date) return;
+    $("finishDayDialog").close();
+    openGameDialog(null, date);
+  });
 
   async function generatePdf(date) {
-    if (!date) return alert("Select an attendance date.");
+    if (!date) throw new Error("Select an attendance date.");
     const docRef = await db.collection("attendance").doc(date).get();
-    if (!docRef.exists) return alert("Save attendance for this date before generating a PDF.");
+    if (!docRef.exists) throw new Error("Save attendance for this date before generating a PDF.");
     const record = docRef.data();
+    const gameSnapshot = await db.collection("games").where("date", "==", date).get();
+    const datedGames = gameSnapshot.docs.map(doc => doc.data()).filter(game => game.winners?.length);
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     let y = 20;
@@ -347,9 +458,9 @@
     pdf.text("Attendance date: " + record.date, 14, y);
     y += 8;
     pdf.setFont("helvetica", "bold");
-    pdf.text("Serial", 14, y);
-    pdf.text("Roll Number", 38, y);
-    pdf.text("Student Name", 70, y);
+    pdf.text("No.", 14, y);
+    pdf.text("Roll", 32, y);
+    pdf.text("Student name", 58, y);
     y += 5;
     pdf.line(14, y, 196, y);
     y += 6;
@@ -360,13 +471,57 @@
         y = 20;
       }
       pdf.text(String(index + 1), 14, y);
-      pdf.text(String(student.rollNumber), 38, y);
-      pdf.text(student.name, 70, y);
+      pdf.text(String(student.rollNumber), 32, y);
+      pdf.text(student.name, 58, y);
       y += 7;
     });
+    if (y > 270) {
+      pdf.addPage();
+      y = 20;
+    }
     y += 4;
     pdf.setFont("helvetica", "bold");
     pdf.text("Total present students: " + record.totalPresent, 14, y);
+    y += 12;
+
+    if (datedGames.length) {
+      if (y > 260) {
+        pdf.addPage();
+        y = 20;
+      }
+      pdf.setFontSize(13);
+      pdf.text("SABHA GAME WINNERS", 14, y);
+      y += 8;
+      pdf.setFontSize(10);
+      datedGames.forEach(game => {
+        if (y > 275) {
+          pdf.addPage();
+          y = 20;
+        }
+        pdf.setFont("helvetica", "bold");
+        pdf.text(game.name, 14, y);
+        y += 6;
+        pdf.setFont("helvetica", "normal");
+        game.winners.forEach(winner => {
+          if (y > 280) {
+            pdf.addPage();
+            y = 20;
+          }
+          const label = `${winner.rollNumber} - ${winner.name}${game.position ? ` (${game.position})` : ""}`;
+          pdf.text(label, 18, y);
+          y += 6;
+        });
+        y += 3;
+      });
+    }
+
+    const pageCount = pdf.getNumberOfPages();
+    for (let page = 1; page <= pageCount; page++) {
+      pdf.setPage(page);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.text(`Udaynagar Mandir BalSabha · ${date} · ${page}/${pageCount}`, 105, 289, { align: "center" });
+    }
     pdf.save("Present-Students-" + record.date + ".pdf");
   }
 
@@ -392,8 +547,8 @@
     const editId = event.target.dataset.editAttendance;
     const pdfId = event.target.dataset.pdfAttendance;
     if (viewId) showAttendanceDetails(viewId);
-    if (editId) editAttendance(editId);
-    if (pdfId) generatePdf(pdfId);
+    if (editId) editAttendance(editId).catch(error => reportError("Could not open attendance", error));
+    if (pdfId) generatePdf(pdfId).catch(error => reportError("Could not create PDF", error));
   });
 
   function formatTimestamp(timestamp) {
@@ -424,69 +579,100 @@
   $("gameNameFilter").addEventListener("input", renderGames);
   $("gameDateFilter").addEventListener("input", renderGames);
   $("winnerSearch").addEventListener("input", renderWinnerList);
+  $("cancelGameButton").addEventListener("click", () => {
+    $("gameDialog").close();
+    if (pendingAttendancePdfDate) {
+      pendingAttendancePdfDate = null;
+      reportError("Game entry cancelled", new Error("Attendance is saved. You can download its PDF from Attendance History."));
+    }
+  });
+  let winnerSelection = new Set();
 
-  function openGameDialog(gameId) {
+  function openGameDialog(gameId, date) {
     editingGameId = gameId || null;
     const game = gameId ? games.find(item => item.id === gameId) : null;
+    winnerSelection = new Set(game?.winnerIds || []);
+    $("winnerSearch").value = "";
     $("gameDialogTitle").textContent = game ? "Edit Game" : "Add Game";
     $("gameName").value = game?.name || "";
-    $("gameDate").value = game?.date || today();
+    $("gameDate").value = date || game?.date || today();
     $("gamePosition").value = game?.position || "";
     $("gameRemarks").value = game?.remarks || "";
-    renderWinnerList(new Set(game?.winnerIds || []));
+    renderWinnerList();
     $("gameDialog").showModal();
   }
 
-  function renderWinnerList(selectedIds) {
+  function renderWinnerList() {
     const term = ($("winnerSearch").value || "").trim().toLowerCase();
-    const selected = selectedIds || new Set([...$("winnerList").querySelectorAll("input:checked")].map(input => input.dataset.id));
     const visible = students.filter(student => student.name.toLowerCase().includes(term) || String(student.rollNumber).includes(term));
     $("winnerList").innerHTML = visible.map(student => `
       <label class="check-row">
-        <input type="checkbox" data-id="${escapeHtml(student.id)}" ${selected.has(student.id) ? "checked" : ""}>
+        <input type="checkbox" data-id="${escapeHtml(student.id)}" ${winnerSelection.has(student.id) ? "checked" : ""}>
         <span>${escapeHtml(student.rollNumber)} - ${escapeHtml(student.name)}</span>
       </label>`).join("");
+    $("winnerList").querySelectorAll("input").forEach(input => input.addEventListener("change", () => {
+      if (input.checked) winnerSelection.add(input.dataset.id);
+      else winnerSelection.delete(input.dataset.id);
+    }));
   }
 
   $("gameForm").addEventListener("submit", async event => {
     event.preventDefault();
-    if (event.submitter?.value !== "save") return;
     const name = $("gameName").value.trim();
     const date = $("gameDate").value;
     if (!name || !date) return;
-    const winnerIds = [...$("winnerList").querySelectorAll("input:checked")].map(input => input.dataset.id);
+    if (pendingAttendancePdfDate && winnerSelection.size === 0) {
+      reportError("Add at least one winner", new Error("For this finish-day step, choose a winner or cancel and download attendance only."));
+      return;
+    }
+    const saveButton = $("saveGameButton");
+    saveButton.disabled = true;
+    const winnerIds = [...winnerSelection];
     const winners = winnerIds.map(id => {
       const student = students.find(item => item.id === id);
-      return { id, rollNumber: student.rollNumber, name: student.name };
-    });
-    const ref = editingGameId ? db.collection("games").doc(editingGameId) : db.collection("games").doc();
-    const existing = await ref.get();
-    await ref.set({
-      name,
-      date,
-      position: $("gamePosition").value.trim(),
-      remarks: $("gameRemarks").value.trim(),
-      winnerIds,
-      winners,
-      createdAt: existing.exists ? existing.data().createdAt || firebase.firestore.FieldValue.serverTimestamp() : firebase.firestore.FieldValue.serverTimestamp(),
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      savedBy: displayName(),
-      updatedBy: displayName()
-    }, { merge: true });
-    $("gameDialog").close();
+      return student ? { id, rollNumber: student.rollNumber, name: student.name } : null;
+    }).filter(Boolean);
+    try {
+      const ref = editingGameId ? db.collection("games").doc(editingGameId) : db.collection("games").doc();
+      const existing = await ref.get();
+      await ref.set({
+        name,
+        date,
+        position: $("gamePosition").value.trim(),
+        remarks: $("gameRemarks").value.trim(),
+        winnerIds: winners.map(winner => winner.id),
+        winners,
+        createdAt: existing.exists ? existing.data().createdAt || firebase.firestore.FieldValue.serverTimestamp() : firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        savedBy: existing.exists ? existing.data().savedBy || displayName() : displayName(),
+        updatedBy: displayName()
+      }, { merge: true });
+      $("gameDialog").close();
+      const attendanceDate = pendingAttendancePdfDate;
+      pendingAttendancePdfDate = null;
+      if (attendanceDate) await generatePdf(attendanceDate);
+    } catch (error) {
+      reportError("Could not save game", error);
+    } finally {
+      saveButton.disabled = false;
+    }
   });
 
   $("gamesList").addEventListener("click", event => {
     const editId = event.target.dataset.editGame;
     const deleteId = event.target.dataset.deleteGame;
     if (editId) openGameDialog(editId);
-    if (deleteId) deleteGame(deleteId);
+    if (deleteId) deleteGame(deleteId).catch(error => reportError("Could not delete game", error));
   });
 
   async function deleteGame(id) {
     const game = games.find(item => item.id === id);
     if (!game || !confirm(`Delete the game "${game.name}"?`)) return;
-    await db.collection("games").doc(id).delete();
+    try {
+      await db.collection("games").doc(id).delete();
+    } catch (error) {
+      reportError("Could not delete game", error);
+    }
   }
 
   function renderGames() {
@@ -509,85 +695,8 @@
       </article>`).join("") : '<div class="record-card"><p>No games found.</p></div>';
   }
 
-  $("exportJsonButton").addEventListener("click", exportJson);
-  $("exportCsvButton").addEventListener("click", exportCsv);
-
-  async function collectBackup() {
-    const [studentsSnap, attendanceSnap, gamesSnap, winnersSnap] = await Promise.all([
-      db.collection("students").get(),
-      db.collection("attendance").get(),
-      db.collection("games").get(),
-      db.collection("winners").get()
-    ]);
-    return {
-      format: "Udaynagar-Mandir-BalSabha-Backup",
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      students: studentsSnap.docs.map(doc => ({ id: doc.id, ...doc.data(), createdAt: null, updatedAt: null })),
-      attendance: attendanceSnap.docs.map(doc => ({ id: doc.id, ...doc.data(), createdAt: null, updatedAt: null })),
-      games: gamesSnap.docs.map(doc => ({ id: doc.id, ...doc.data(), createdAt: null, updatedAt: null })),
-      winners: winnersSnap.docs.map(doc => ({ id: doc.id, ...doc.data(), createdAt: null, updatedAt: null }))
-    };
-  }
-
-  function downloadFile(content, fileName, type) {
-    const url = URL.createObjectURL(new Blob([content], { type }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = fileName;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
-
-  async function exportJson() {
-    const backup = await collectBackup();
-    downloadFile(JSON.stringify(backup, null, 2), "balsabha-backup-" + today() + ".json", "application/json");
-  }
-
-  async function exportCsv() {
-    const backup = await collectBackup();
-    const rows = [["Collection", "Document ID", "Record JSON"]];
-    ["students", "attendance", "games", "winners"].forEach(collection => {
-      backup[collection].forEach(record => rows.push([collection, record.id, JSON.stringify(record)]));
-    });
-    const csv = rows.map(row => row.map(value => '"' + String(value).replace(/"/g, '""') + '"').join(",")).join("\n");
-    downloadFile(csv, "balsabha-backup-" + today() + ".csv", "text/csv");
-  }
-
-  $("restoreButton").addEventListener("click", restoreBackup);
-  async function restoreBackup() {
-    const file = $("restoreFile").files[0];
-    if (!file) return alert("Choose a JSON backup file.");
-    let backup;
-    try {
-      backup = JSON.parse(await file.text());
-    } catch {
-      return alert("The selected file is not valid JSON.");
-    }
-    if (backup.format !== "Udaynagar-Mandir-BalSabha-Backup" || backup.version !== 1) {
-      return alert("This backup format is not recognised.");
-    }
-    if (!Array.isArray(backup.students) || !Array.isArray(backup.attendance) || !Array.isArray(backup.games)) {
-      return alert("The backup is missing required collections.");
-    }
-    if (!confirm("Restore and update matching records? Existing records not included will not be deleted.")) return;
-    const batch = db.batch();
-    [["students", backup.students], ["attendance", backup.attendance], ["games", backup.games], ["winners", backup.winners || []]].forEach(([collection, records]) => {
-      records.forEach(record => {
-        if (!record.id) return;
-        const { id, createdAt, updatedAt, ...data } = record;
-        batch.set(db.collection(collection).doc(id), {
-          ...data,
-          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-          updatedBy: displayName()
-        }, { merge: true });
-      });
-    });
-    await batch.commit();
-    alert("Backup validated and restored. Existing records were not deleted.");
-  }
-
   if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+    window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js")
+      .catch(error => reportError("Offline install could not be enabled", error)));
   }
 })();
