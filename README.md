@@ -47,7 +47,7 @@ Attendance is saved to Firestore by date and produces an attendance-only PDF. Ga
 
 New attendance records contain a full snapshot of each student's ID, name, roll number, and present/absent status. Revisions are checked in a Firestore transaction so a stale edit cannot silently replace a newer one. Older records remain readable; records created before full snapshots can only show the data they originally stored.
 
-Attendance leaders rank students by attendance rate across recorded Sabha sessions. Rankings update live as an attendance record is marked or edited, and ties share the same rank.
+Attendance leaders remain hidden until 10 Sabha sessions are saved, then show at most the top three students by attendance rate. Rankings update live as an attendance record is marked or edited, but an unsaved session does not count toward the 10-session unlock. Ties share the same rank.
 
 The portal does not use a service worker, Firestore offline persistence, or browser storage for records. Reads and writes require an internet connection. The Students page has a manual JSON backup export for students, attendance, and games.
 

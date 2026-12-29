@@ -15,6 +15,8 @@
   const db = firebase.firestore();
   const firestoreDocumentsUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
 
+  const ATTENDANCE_RANKING_MIN_SESSIONS = 10;
+  const ATTENDANCE_RANKING_LIMIT = 3;
 
   let allStudents = [];
   let students = [];
@@ -593,6 +595,7 @@
       !attendanceLoadFailed &&
       attendanceDateLoaded === currentDate &&
       isValidCalendarDate(currentDate);
+    const savedSessionCount = sessions.size;
     if (livePreview) {
       sessions.set(currentDate, new Set([...attendanceSelection].filter(id => attendanceRoster.has(id))));
     }
@@ -621,21 +624,28 @@
       student.rank = rank;
       previousRate = student.rate;
     });
-    return { students: rankedStudents, totalSessions, livePreview, currentDate };
+    return {
+      students: rankedStudents,
+      savedSessionCount,
+      totalSessions,
+      livePreview,
+      currentDate
+    };
   }
 
   function renderAttendanceLeaderboards() {
     const ranking = getAttendanceRanking();
-    const { students: rankedStudents, totalSessions, livePreview, currentDate } = ranking;
+    const { students: rankedStudents, savedSessionCount, totalSessions, livePreview, currentDate } = ranking;
     const sessionCount = `${totalSessions} session${totalSessions === 1 ? "" : "s"}`;
-    const status = totalSessions
-      ? `Attendance rate across ${sessionCount}${livePreview ? ` · live preview for ${formatSessionDate(currentDate)} (unsaved)` : ""}.`
-      : "No attendance sessions yet. Start marking attendance to build rankings.";
+    const rankingsReady = savedSessionCount >= ATTENDANCE_RANKING_MIN_SESSIONS;
+    const status = rankingsReady
+      ? `Top ${ATTENDANCE_RANKING_LIMIT} by attendance rate across ${sessionCount}${livePreview ? ` · live preview for ${formatSessionDate(currentDate)} (unsaved)` : ""}.`
+      : `Top ${ATTENDANCE_RANKING_LIMIT} unlock after ${ATTENDANCE_RANKING_MIN_SESSIONS} saved Sabha sessions · ${savedSessionCount}/${ATTENDANCE_RANKING_MIN_SESSIONS} recorded.`;
     $("overviewAttendanceRankingStatus").textContent = status;
     $("studentsAttendanceRankingStatus").textContent = status;
 
     const overviewList = $("overviewAttendanceRanking");
-    const topStudents = rankedStudents.slice(0, 5);
+    const topStudents = rankingsReady ? rankedStudents.slice(0, ATTENDANCE_RANKING_LIMIT) : [];
     overviewList.innerHTML = topStudents.length ? topStudents.map(student => `
       <div class="attendance-ranking-row" role="listitem">
         <span class="attendance-rank">${student.rank}</span>
@@ -644,15 +654,15 @@
           <small class="attendance-ranking-detail">Roll ${escapeHtml(student.rollNumber ?? "—")} · ${student.sessionsPresent} of ${totalSessions} sessions${student.active === false ? " · archived" : ""}</small>
         </div>
         <strong class="attendance-ranking-rate">${student.rate.toFixed(1)}%</strong>
-      </div>`).join("") : '<p class="attendance-ranking-empty">No attendance rankings to show yet.</p>';
+      </div>`).join("") : `<p class="attendance-ranking-empty">Attendance leaders will appear here after ${ATTENDANCE_RANKING_MIN_SESSIONS} saved sessions.</p>`;
 
-    $("studentsAttendanceRanking").innerHTML = rankedStudents.length ? rankedStudents.map(student => `
+    $("studentsAttendanceRanking").innerHTML = topStudents.length ? topStudents.map(student => `
       <tr>
         <td class="rank-cell">${student.rank}</td>
         <td>${escapeHtml(student.name || "Unknown student")}${student.active === false ? ' <small class="muted">(archived)</small>' : ""}<br><small class="muted">Roll ${escapeHtml(student.rollNumber ?? "—")}</small></td>
         <td>${student.sessionsPresent} / ${totalSessions}</td>
         <td class="rate-cell">${student.rate.toFixed(1)}%</td>
-      </tr>`).join("") : '<tr><td colspan="4" class="attendance-ranking-empty">No attendance rankings to show yet.</td></tr>';
+      </tr>`).join("") : `<tr><td colspan="4" class="attendance-ranking-empty">Top ${ATTENDANCE_RANKING_LIMIT} leaders appear after ${ATTENDANCE_RANKING_MIN_SESSIONS} saved sessions.</td></tr>`;
   }
 
   function renderSessionOptions() {
