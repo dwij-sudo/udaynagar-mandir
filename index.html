@@ -17,15 +17,17 @@
 <body>
   <div id="app">
     <section id="loginView" class="login-view">
-      <form id="loginForm" class="login-card">
+      <form id="loginForm" class="login-card" novalidate>
         <div class="brand-mark"><img src="icon-192.png" width="52" height="52" alt=""></div>
         <h1>Udaynagar Mandir BalSabha</h1>
         <p class="muted">Attendance and student register</p>
         <label>Email
-          <input id="loginEmail" type="email" autocomplete="username" required>
+          <input id="loginEmail" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" aria-required="true" aria-describedby="loginEmailError">
+          <span id="loginEmailError" class="field-error" aria-live="polite"></span>
         </label>
         <label>Password
-          <input id="loginPassword" type="password" autocomplete="current-password" required>
+          <input id="loginPassword" type="password" autocomplete="current-password" aria-required="true" aria-describedby="loginPasswordError">
+          <span id="loginPasswordError" class="field-error" aria-live="polite"></span>
         </label>
         <p id="loginError" class="error" role="alert"></p>
         <p id="loginStatus" class="login-status" role="status" aria-live="polite"></p>
@@ -84,6 +86,18 @@
           </div>
         </section>
 
+        <section class="attendance-ranking-panel" aria-labelledby="overviewAttendanceRankingTitle">
+          <div class="attendance-ranking-heading">
+            <div>
+              <p class="eyebrow">ATTENDANCE TRACKER</p>
+              <h2 id="overviewAttendanceRankingTitle">Attendance leaders</h2>
+              <p id="overviewAttendanceRankingStatus" class="muted"></p>
+            </div>
+            <span class="ranking-live-label">Updates live</span>
+          </div>
+          <div id="overviewAttendanceRanking" class="attendance-ranking-list" role="list"></div>
+        </section>
+
         <section class="overview-records" aria-label="Session records">
           <div class="overview-tabs" role="tablist" aria-label="Separate session records">
             <button id="overviewAttendanceTab" class="overview-tab active" role="tab" aria-selected="true" aria-controls="overviewAttendancePanel" type="button">
@@ -118,6 +132,22 @@
             <button class="primary" id="addStudentButton" type="button">Add Student</button>
           </div>
         </div>
+        <section class="attendance-ranking-panel" aria-labelledby="studentsAttendanceRankingTitle">
+          <div class="attendance-ranking-heading">
+            <div>
+              <p class="eyebrow">ATTENDANCE TRACKER</p>
+              <h2 id="studentsAttendanceRankingTitle">Attendance ranking</h2>
+              <p id="studentsAttendanceRankingStatus" class="muted"></p>
+            </div>
+            <span class="ranking-live-label">Updates live</span>
+          </div>
+          <div class="table-wrap">
+            <table class="attendance-ranking-table">
+              <thead><tr><th>Rank</th><th>Student</th><th>Sessions present</th><th>Attendance rate</th></tr></thead>
+              <tbody id="studentsAttendanceRanking"></tbody>
+            </table>
+          </div>
+        </section>
         <input id="studentSearch" class="search" type="search" placeholder="Search name or roll number">
         <label class="inline-toggle"><input id="showArchivedStudents" type="checkbox"> Show archived students</label>
         <div class="table-wrap"><table><thead><tr><th>Roll</th><th>Student</th><th>Status</th><th>Actions</th></tr></thead><tbody id="studentRows"></tbody></table></div>
@@ -134,8 +164,9 @@
               <p id="attendanceStatus" class="muted">Select a date to begin.</p>
               <button id="retryAttendanceLoadButton" class="secondary hidden" type="button">Retry loading record</button>
             </div>
-            <label class="date-field">Attendance date <input id="attendanceDate" type="date"></label>
+            <label class="date-field">Attendance date <input id="attendanceDate" type="date" aria-required="true" aria-describedby="attendanceDateError"></label>
           </div>
+          <p id="attendanceDateError" class="field-error" aria-live="polite"></p>
         <div class="attendance-actions">
           <button id="selectAllButton" class="secondary">Select All</button>
           <button id="clearAllButton" class="secondary">Clear selection</button>
@@ -197,21 +228,22 @@
   </div>
 
   <dialog id="studentDialog">
-    <form id="studentForm">
+    <form id="studentForm" novalidate>
       <h2 id="studentDialogTitle">Add Student</h2>
-      <label>Roll number <input id="studentRoll" type="number" min="1" required></label>
-      <label>Student name <input id="studentName" required></label>
+      <label>Roll number <input id="studentRoll" type="text" inputmode="numeric" aria-required="true" aria-describedby="studentRollError"><span id="studentRollError" class="field-error" aria-live="polite"></span></label>
+      <label>Student name <input id="studentName" aria-required="true" aria-describedby="studentNameError"><span id="studentNameError" class="field-error" aria-live="polite"></span></label>
       <div class="button-row"><button id="cancelStudentButton" class="secondary" type="button">Cancel</button><button id="saveStudentButton" class="primary" type="submit">Save</button></div>
     </form>
   </dialog>
 
   <dialog id="gameDialog">
-    <form id="gameForm">
+    <form id="gameForm" novalidate>
       <h2 id="gameDialogTitle">Add Game</h2>
-      <label>Game name <input id="gameName" required></label>
-      <label>Game date <input id="gameDate" type="date" required></label>
-      <label>Search students <input id="winnerSearch" type="search" placeholder="Search by name or roll number"></label>
-      <div id="winnerList" class="student-checklist game-winner-list"></div>
+      <label>Game name <input id="gameName" aria-required="true" aria-describedby="gameNameError"><span id="gameNameError" class="field-error" aria-live="polite"></span></label>
+      <label>Game date <input id="gameDate" type="date" aria-required="true" aria-describedby="gameDateError"><span id="gameDateError" class="field-error" aria-live="polite"></span></label>
+      <label>Search students <input id="winnerSearch" type="search" placeholder="Search by name or roll number" aria-describedby="gameWinnersError"></label>
+      <div id="winnerList" class="student-checklist game-winner-list" role="group" aria-label="Game winners" aria-required="true" aria-describedby="gameWinnersError"></div>
+      <p id="gameWinnersError" class="field-error" aria-live="polite"></p>
       <label>Position or rank <input id="gamePosition" placeholder="Optional"></label>
       <label>Remarks <textarea id="gameRemarks" rows="3" placeholder="Optional"></textarea></label>
       <div class="button-row game-actions">

@@ -56,6 +56,23 @@
   const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
   })[character]);
+  function showFieldError(fieldId, messageId, message) {
+    $(fieldId).setAttribute("aria-invalid", "true");
+    $(messageId).textContent = message;
+  }
+  function clearFieldError(fieldId, messageId) {
+    $(fieldId).removeAttribute("aria-invalid");
+    $(messageId).textContent = "";
+  }
+  function focusFirstInvalid(fieldIds) {
+    const field = $(fieldIds[0]);
+    if (field) field.focus();
+  }
+  function isValidCalendarDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  }
   const displayName = () => currentUser?.displayName ||
     (currentUser?.email === "hiren@login.com" ? "Hiren Jatakiya" : "Dwij Malaviya");
   const timestampValue = value => value && typeof value.toDate === "function" ? value.toDate() : value;
@@ -227,11 +244,32 @@
   $("retryConnectionButton").addEventListener("click", () => window.location.reload());
   $("loginForm").addEventListener("submit", async event => {
     event.preventDefault();
+    if (!authReady) return;
     $("loginError").textContent = "";
     $("retryConnectionButton").classList.add("hidden");
+    clearFieldError("loginEmail", "loginEmailError");
+    clearFieldError("loginPassword", "loginPasswordError");
+    const email = $("loginEmail").value.trim();
+    const password = $("loginPassword").value;
+    const invalidFields = [];
+    if (!email) {
+      showFieldError("loginEmail", "loginEmailError", "Enter your email address.");
+      invalidFields.push("loginEmail");
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showFieldError("loginEmail", "loginEmailError", "Enter a valid email address.");
+      invalidFields.push("loginEmail");
+    }
+    if (!password) {
+      showFieldError("loginPassword", "loginPasswordError", "Enter your password.");
+      invalidFields.push("loginPassword");
+    }
+    if (invalidFields.length) {
+      focusFirstInvalid(invalidFields);
+      return;
+    }
     setLoginPending(true, "Signing in to your account…", "Signing in…");
     try {
-      await auth.signInWithEmailAndPassword($("loginEmail").value.trim(), $("loginPassword").value);
+      await auth.signInWithEmailAndPassword(email, password);
     } catch (error) {
       $("loginError").textContent = error.code === "auth/invalid-credential"
         ? "Incorrect email or password."
@@ -241,6 +279,8 @@
       setLoginPending(false);
     }
   });
+  $("loginEmail").addEventListener("input", () => clearFieldError("loginEmail", "loginEmailError"));
+  $("loginPassword").addEventListener("input", () => clearFieldError("loginPassword", "loginPasswordError"));
   $("topLogoutButton").addEventListener("click", () => {
     if (gameSaving) {
       reportInfo("Wait for game records to finish saving.");
@@ -252,25 +292,41 @@
   });
 
   let initializingUid = null;
-  setLoginPending(true, "Checking your saved sign-in…", "Checking…");
-  auth.onAuthStateChanged(async user => {
-    if (!user) {
-      clearGameChanges();
-      currentUser = null;
-      initializingUid = null;
-      dataReady = false;
-      loadedCollections.clear();
-      $("loginView").classList.remove("hidden");
-      $("mainView").classList.add("hidden");
+  let authReady = false;
+  setLoginPending(true, "Preparing secure sign-in…", "Preparing…");
+
+  async function initializeAuthentication() {
+    try {
+      await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+      await auth.signOut();
+      auth.onAuthStateChanged(async user => {
+        authReady = true;
+        if (!user) {
+          clearGameChanges();
+          currentUser = null;
+          initializingUid = null;
+          dataReady = false;
+          loadedCollections.clear();
+          $("loginView").classList.remove("hidden");
+          $("mainView").classList.add("hidden");
+          setLoginPending(false);
+          unsubscribe.forEach(stop => stop());
+          unsubscribe = [];
+          $("syncStatus").textContent = "Signed out";
+          $("syncStatus").classList.add("inactive");
+          return;
+        }
+        await initializeSession(user);
+      });
+    } catch (error) {
+      $("loginError").textContent = "Could not prepare secure sign-in. Check your internet and retry.";
+      $("retryConnectionButton").classList.remove("hidden");
       setLoginPending(false);
-      unsubscribe.forEach(stop => stop());
-      unsubscribe = [];
-      $("syncStatus").textContent = "Signed out";
-      $("syncStatus").classList.add("inactive");
-      return;
+      console.error("Authentication initialization failed", error);
     }
-    await initializeSession(user);
-  });
+  }
+
+  initializeAuthentication();
 
   async function initializeSession(user) {
     if (initializingUid === user.uid) return;
@@ -485,6 +541,108 @@
     $("overviewAttendancePdf").disabled = !record || !dataReady;
     $("overviewWinnersPdf").disabled = !datedGames.length || !dataReady;
     renderOverviewRecords(record, datedGames);
+    renderAttendanceLeaderboards();
+  }
+
+  function getPresentStudentIds(record) {
+    if (Array.isArray(record.attendance)) {
+      return new Set(record.attendance
+        .filter(student => student && student.status === "present" && typeof student.id === "string")
+        .map(student => student.id));
+    }
+    const presentIds = new Set((Array.isArray(record.studentIds) ? record.studentIds : [])
+      .filter(id => typeof id === "string"));
+    const presentRollNumbers = new Set((Array.isArray(record.rollNumbers) ? record.rollNumbers : [])
+      .map(Number).filter(rollNumber => Number.isSafeInteger(rollNumber) && rollNumber > 0));
+    (Array.isArray(record.students) ? record.students : []).forEach(student => {
+      if (typeof student === "string") {
+        presentIds.add(student);
+      } else if (student) {
+        if (typeof student.id === "string") presentIds.add(student.id);
+        const rollNumber = Number(student.rollNumber);
+        if (Number.isSafeInteger(rollNumber) && rollNumber > 0) presentRollNumbers.add(rollNumber);
+      }
+    });
+    allStudents.forEach(student => {
+      if (presentRollNumbers.has(Number(student.rollNumber))) presentIds.add(student.id);
+    });
+    return presentIds;
+  }
+
+  function getAttendanceRanking() {
+    const sessions = new Map();
+    attendanceRecords.forEach(record => {
+      const date = record.date || record.id;
+      if (isValidCalendarDate(date)) sessions.set(date, getPresentStudentIds(record));
+    });
+
+    const currentDate = $("attendanceDate").value;
+    const livePreview = attendanceDirty &&
+      !attendanceLegacyReadOnly &&
+      !attendanceLoading &&
+      !attendanceLoadFailed &&
+      attendanceDateLoaded === currentDate &&
+      isValidCalendarDate(currentDate);
+    if (livePreview) {
+      sessions.set(currentDate, new Set([...attendanceSelection].filter(id => attendanceRoster.has(id))));
+    }
+
+    const totalSessions = sessions.size;
+    const rankedStudents = totalSessions ? allStudents.map(student => {
+      let sessionsPresent = 0;
+      sessions.forEach(presentIds => {
+        if (presentIds.has(student.id)) sessionsPresent++;
+      });
+      return {
+        ...student,
+        sessionsPresent,
+        rate: sessionsPresent / totalSessions * 100
+      };
+    }).sort((left, right) =>
+      right.rate - left.rate ||
+      right.sessionsPresent - left.sessionsPresent ||
+      Number(left.rollNumber) - Number(right.rollNumber)
+    ) : [];
+
+    let rank = 0;
+    let previousRate = null;
+    rankedStudents.forEach((student, index) => {
+      if (student.rate !== previousRate) rank = index + 1;
+      student.rank = rank;
+      previousRate = student.rate;
+    });
+    return { students: rankedStudents, totalSessions, livePreview, currentDate };
+  }
+
+  function renderAttendanceLeaderboards() {
+    const ranking = getAttendanceRanking();
+    const { students: rankedStudents, totalSessions, livePreview, currentDate } = ranking;
+    const sessionCount = `${totalSessions} session${totalSessions === 1 ? "" : "s"}`;
+    const status = totalSessions
+      ? `Attendance rate across ${sessionCount}${livePreview ? ` · live preview for ${formatSessionDate(currentDate)} (unsaved)` : ""}.`
+      : "No attendance sessions yet. Start marking attendance to build rankings.";
+    $("overviewAttendanceRankingStatus").textContent = status;
+    $("studentsAttendanceRankingStatus").textContent = status;
+
+    const overviewList = $("overviewAttendanceRanking");
+    const topStudents = rankedStudents.slice(0, 5);
+    overviewList.innerHTML = topStudents.length ? topStudents.map(student => `
+      <div class="attendance-ranking-row" role="listitem">
+        <span class="attendance-rank">${student.rank}</span>
+        <div>
+          <strong class="attendance-ranking-name">${escapeHtml(student.name || "Unknown student")}</strong>
+          <small class="attendance-ranking-detail">Roll ${escapeHtml(student.rollNumber ?? "—")} · ${student.sessionsPresent} of ${totalSessions} sessions${student.active === false ? " · archived" : ""}</small>
+        </div>
+        <strong class="attendance-ranking-rate">${student.rate.toFixed(1)}%</strong>
+      </div>`).join("") : '<p class="attendance-ranking-empty">No attendance rankings to show yet.</p>';
+
+    $("studentsAttendanceRanking").innerHTML = rankedStudents.length ? rankedStudents.map(student => `
+      <tr>
+        <td class="rank-cell">${student.rank}</td>
+        <td>${escapeHtml(student.name || "Unknown student")}${student.active === false ? ' <small class="muted">(archived)</small>' : ""}<br><small class="muted">Roll ${escapeHtml(student.rollNumber ?? "—")}</small></td>
+        <td>${student.sessionsPresent} / ${totalSessions}</td>
+        <td class="rate-cell">${student.rate.toFixed(1)}%</td>
+      </tr>`).join("") : '<tr><td colspan="4" class="attendance-ranking-empty">No attendance rankings to show yet.</td></tr>';
   }
 
   function renderSessionOptions() {
@@ -575,6 +733,7 @@
     if (!visible.length) {
       $("studentRows").innerHTML = '<tr><td colspan="4" class="empty-cell">No students match this search.</td></tr>';
     }
+    renderAttendanceLeaderboards();
   }
 
   $("studentSearch").addEventListener("input", renderStudents);
@@ -595,6 +754,8 @@
     $("studentDialogTitle").textContent = student ? "Edit student" : "Add student";
     $("studentRoll").value = student ? student.rollNumber : nextRollNumber();
     $("studentName").value = student ? student.name : "";
+    clearFieldError("studentRoll", "studentRollError");
+    clearFieldError("studentName", "studentNameError");
     $("studentDialog").showModal();
   }
 
@@ -607,14 +768,33 @@
 
   $("studentForm").addEventListener("submit", async event => {
     event.preventDefault();
-    const rollNumber = Number($("studentRoll").value);
+    clearFieldError("studentRoll", "studentRollError");
+    clearFieldError("studentName", "studentNameError");
+    const rollValue = $("studentRoll").value.trim();
+    const rollNumber = Number(rollValue);
     const name = $("studentName").value.trim();
-    if (!name || !Number.isInteger(rollNumber) || rollNumber < 1) return;
+    const invalidFields = [];
+    if (!rollValue) {
+      showFieldError("studentRoll", "studentRollError", "Enter a roll number.");
+      invalidFields.push("studentRoll");
+    } else if (!/^\d+$/.test(rollValue) || !Number.isSafeInteger(rollNumber) || rollNumber < 1) {
+      showFieldError("studentRoll", "studentRollError", "Use a whole number greater than 0.");
+      invalidFields.push("studentRoll");
+    }
+    if (!name) {
+      showFieldError("studentName", "studentNameError", "Enter a student name.");
+      invalidFields.push("studentName");
+    }
+    if (invalidFields.length) {
+      focusFirstInvalid(invalidFields);
+      return;
+    }
     const duplicate = allStudents.find(student =>
       Number(student.rollNumber) === rollNumber && student.id !== editingStudentId
     );
     if (duplicate) {
-      reportError("Student was not saved", new Error("That roll number is already assigned."));
+      showFieldError("studentRoll", "studentRollError", "That roll number is already assigned.");
+      $("studentRoll").focus();
       return;
     }
     if (!dataReady) {
@@ -640,6 +820,8 @@
       $("saveStudentButton").disabled = false;
     }
   });
+  $("studentRoll").addEventListener("input", () => clearFieldError("studentRoll", "studentRollError"));
+  $("studentName").addEventListener("input", () => clearFieldError("studentName", "studentNameError"));
 
   async function toggleStudent(id) {
     const student = allStudents.find(item => item.id === id);
@@ -659,6 +841,11 @@
 
   $("attendanceDate").addEventListener("change", () => {
     const nextDate = $("attendanceDate").value;
+    clearFieldError("attendanceDate", "attendanceDateError");
+    if (!isValidCalendarDate(nextDate)) {
+      showFieldError("attendanceDate", "attendanceDateError", "Choose a valid attendance date.");
+      return;
+    }
     if (attendanceDirty && !confirm("Discard the unsaved attendance changes?")) {
       $("attendanceDate").value = attendanceDateLoaded || today();
       return;
@@ -672,7 +859,7 @@
   $("attendanceSearch").addEventListener("input", renderAttendanceList);
 
   async function loadAttendanceDate(date) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    if (!isValidCalendarDate(date)) return;
     const requestDate = date;
     attendanceLoading = true;
     attendanceLoadFailed = true;
@@ -751,6 +938,7 @@
     } finally {
       attendanceLoading = false;
       setAttendanceControlsDisabled(false);
+      renderAttendanceLeaderboards();
     }
   }
 
@@ -803,11 +991,13 @@
   function updatePresentTotal() {
     if (attendanceLegacyReadOnly) {
       $("presentTotal").textContent = `${legacyAttendanceCounts?.present ?? attendanceSelection.size} present · ${legacyAttendanceCounts?.absent ?? "—"} absent · ${legacyAttendanceCounts?.total ?? "—"} total`;
+      renderAttendanceLeaderboards();
       return;
     }
     const total = attendanceRoster.size;
     const present = [...attendanceSelection].filter(id => attendanceRoster.has(id)).length;
     $("presentTotal").textContent = `${present} present · ${total - present} absent · ${total} total`;
+    renderAttendanceLeaderboards();
   }
 
   $("saveAttendanceButton").addEventListener("click", () => {
@@ -816,7 +1006,11 @@
 
   async function saveAttendance() {
     const date = $("attendanceDate").value;
-    if (!date) throw new Error("Choose an attendance date.");
+    if (!isValidCalendarDate(date)) {
+      showFieldError("attendanceDate", "attendanceDateError", "Choose a valid attendance date.");
+      $("attendanceDate").focus();
+      return;
+    }
     if (attendanceLegacyReadOnly) throw new Error("This older record cannot be edited safely because it has no absent-student snapshot.");
     if (!dataReady || attendanceLoading || attendanceLoadFailed || attendanceDateLoaded !== date) {
       throw new Error("Wait for the selected date to load from the server, then retry.");
@@ -905,6 +1099,7 @@
       setAttendanceControlsDisabled(false);
       renderAttendanceList();
       button.textContent = attendanceExists ? "Save Changes" : "Save Attendance";
+      renderAttendanceLeaderboards();
     }
   }
 
@@ -988,6 +1183,7 @@
     $("winnerList").querySelectorAll("input").forEach(input => input.addEventListener("change", () => {
       if (input.checked) winnerSelection.add(input.dataset.id);
       else winnerSelection.delete(input.dataset.id);
+      if (winnerSelection.size) clearFieldError("winnerList", "gameWinnersError");
     }));
   }
 
@@ -995,6 +1191,9 @@
     editingGameId = source === "saved" ? game.id : null;
     editingGameDraftId = source === "draft" ? game.draftId : null;
     $("gameForm").reset();
+    clearFieldError("gameName", "gameNameError");
+    clearFieldError("gameDate", "gameDateError");
+    clearFieldError("winnerList", "gameWinnersError");
     $("gameDate").value = game?.date || date || today();
     $("gameName").value = game?.name || "";
     $("gamePosition").value = game?.position || "";
@@ -1012,12 +1211,36 @@
   $("cancelGameButton").addEventListener("click", () => $("gameDialog").close());
   $("gameForm").addEventListener("submit", event => {
     event.preventDefault();
+    clearFieldError("gameName", "gameNameError");
+    clearFieldError("gameDate", "gameDateError");
+    clearFieldError("winnerList", "gameWinnersError");
+    const name = $("gameName").value.trim();
+    const date = $("gameDate").value;
+    const invalidFields = [];
+    if (!name) {
+      showFieldError("gameName", "gameNameError", "Enter a game name.");
+      invalidFields.push("gameName");
+    }
+    if (!isValidCalendarDate(date)) {
+      showFieldError("gameDate", "gameDateError", date ? "Enter a valid game date." : "Choose a game date.");
+      invalidFields.push("gameDate");
+    }
+    if (!winnerSelection.size) {
+      showFieldError("winnerList", "gameWinnersError", "Select at least one winner.");
+      invalidFields.push("winnerSearch");
+    }
+    if (invalidFields.length) {
+      focusFirstInvalid(invalidFields);
+      return;
+    }
     try {
       addGameToList();
     } catch (error) {
       reportError("Game was not added", error);
     }
   });
+  $("gameName").addEventListener("input", () => clearFieldError("gameName", "gameNameError"));
+  $("gameDate").addEventListener("change", () => clearFieldError("gameDate", "gameDateError"));
 
   function addGameToList() {
     const name = $("gameName").value.trim();

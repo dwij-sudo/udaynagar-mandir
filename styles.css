@@ -92,6 +92,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   color: var(--text);
 }
 .error { min-height: 20px; color: var(--danger); font-size: 13px; }
+.field-error {
+  display: block;
+  margin: 4px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+}
+.field-error:empty { display: none; }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
+.game-winner-list[aria-invalid="true"] { outline: 1px solid var(--danger); outline-offset: 3px; }
 .login-card > .login-status {
   min-height: 18px;
   margin: -4px 0 10px;
@@ -302,6 +312,59 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .summary-metrics span { color: var(--muted); font-size: 11px; }
 .summary-metrics strong { font-family: "IBM Plex Mono", monospace; font-size: 14px; font-weight: 500; }
 .summary-metrics > div:nth-child(2) strong { color: var(--primary); }
+.attendance-ranking-panel {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.attendance-ranking-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.attendance-ranking-heading .eyebrow { margin: 0 0 4px; }
+.attendance-ranking-heading h2 { margin: 0; font-size: 17px; }
+.attendance-ranking-heading .muted { margin: 4px 0 0; font-size: 12px; }
+.ranking-live-label {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 99px;
+  background: #e8f2ed;
+  color: var(--success);
+  font-size: 10px;
+  font-weight: 750;
+}
+.attendance-ranking-list { display: grid; }
+.attendance-ranking-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 55px;
+  padding: 8px 0;
+  border-top: 1px solid #f1d9d2;
+}
+.attendance-rank {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff1ed;
+  color: var(--primary-dark);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+}
+.attendance-ranking-name { display: block; font-size: 13px; font-weight: 700; }
+.attendance-ranking-detail { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.attendance-ranking-rate { color: var(--primary-dark); font-family: "IBM Plex Mono", monospace; font-size: 13px; font-weight: 600; }
+.attendance-ranking-table .rank-cell { width: 70px; color: var(--primary-dark); font-family: "IBM Plex Mono", monospace; font-weight: 600; }
+.attendance-ranking-table .rate-cell { white-space: nowrap; font-family: "IBM Plex Mono", monospace; font-weight: 600; }
+.attendance-ranking-empty { padding: 16px 4px; color: var(--muted); font-size: 13px; }
 .overview-records { display: flex; flex-direction: column; gap: 10px; }
 .overview-tabs {
   display: grid;
@@ -494,7 +557,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .bottom-actions .primary { min-width: 190px; }
 .records-section { margin-top: 25px; }
 .records-section .section-heading { align-items: center; margin-bottom: 14px; }
-.records-section #historySearch { width: 170px; min-height: 38px; margin: 0; }
+.records-section #historySearch { width: 170px; min-height: 38px; margin: 0; text-align: center; }
 .record-list { display: grid; gap: 9px; }
 .record-card { padding: 15px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
 .record-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -642,6 +705,7 @@ dialog textarea { resize: vertical; }
   .heading-actions { width: 100%; }
   .heading-actions button { flex: 1; padding-right: 8px; padding-left: 8px; }
   .attendance-editor, .records-section { padding: 14px; }
+  .attendance-ranking-panel { padding: 14px; }
   .section-heading { flex-direction: column; }
   .date-field { width: 100%; }
   .attendance-actions strong { width: 100%; margin: 5px 0 0; }
