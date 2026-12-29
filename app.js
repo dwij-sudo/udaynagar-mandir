@@ -1469,6 +1469,89 @@
     }
   }
 
+  const pdfColors = {
+    primary: [151, 51, 17],
+    primaryDark: [118, 38, 14],
+    soft: [255, 235, 229],
+    pageTint: [255, 248, 246],
+    border: [239, 210, 202],
+    text: [36, 25, 22],
+    muted: [118, 93, 86],
+    white: [255, 255, 255]
+  };
+
+  function drawPdfReportHeader(pdf, title, date) {
+    pdf.setFillColor(...pdfColors.pageTint);
+    pdf.rect(0, 0, 210, 36, "F");
+    pdf.setFillColor(...pdfColors.primary);
+    pdf.rect(0, 0, 3, 36, "F");
+    pdf.roundedRect(16, 9, 19, 19, 3, 3, "F");
+    pdf.setTextColor(...pdfColors.white);
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(11);
+    pdf.text("UM", 25.5, 20.8, { align: "center" });
+    pdf.setTextColor(...pdfColors.text);
+    pdf.setFontSize(13);
+    pdf.text("Udaynagar Mandir BalSabha", 42, 16);
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(8);
+    pdf.setTextColor(...pdfColors.muted);
+    pdf.text("SABHA PORTAL  |  WEEKLY RECORDS", 42, 22);
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(19);
+    pdf.setTextColor(...pdfColors.text);
+    pdf.text(title, 16, 49);
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(9);
+    pdf.setTextColor(...pdfColors.muted);
+    pdf.text(`SABHA DATE  ${date}`, 16, 57);
+  }
+
+  function drawPdfSummaryCards(pdf, metrics, y = 67) {
+    const left = 16;
+    const gap = 5;
+    const width = (178 - gap * (metrics.length - 1)) / metrics.length;
+    for (const [index, metric] of metrics.entries()) {
+      const x = left + index * (width + gap);
+      pdf.setFillColor(...pdfColors.white);
+      pdf.setDrawColor(...pdfColors.border);
+      pdf.roundedRect(x, y, width, 22, 2, 2, "FD");
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...pdfColors.muted);
+      pdf.text(metric.label, x + 4, y + 7);
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(12);
+      pdf.setTextColor(...pdfColors.primaryDark);
+      pdf.text(String(metric.value), x + 4, y + 16);
+    }
+  }
+
+  function drawPdfFooter(pdf, date) {
+    const pageCount = pdf.getNumberOfPages();
+    for (let page = 1; page <= pageCount; page++) {
+      pdf.setPage(page);
+      pdf.setDrawColor(...pdfColors.border);
+      pdf.line(16, 282, 194, 282);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(7);
+      pdf.setTextColor(...pdfColors.muted);
+      pdf.text(`UDAYNAGAR MANDIR BALSABHA  |  ${date}`, 16, 288);
+      pdf.text(`PAGE ${page} OF ${pageCount}`, 194, 288, { align: "right" });
+    }
+  }
+
+  function drawAttendancePdfTableHeader(pdf, y) {
+    pdf.setFillColor(...pdfColors.primary);
+    pdf.roundedRect(16, y, 178, 9, 1.5, 1.5, "F");
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(8);
+    pdf.setTextColor(...pdfColors.white);
+    pdf.text("NO.", 20, y + 6);
+    pdf.text("ROLL", 39, y + 6);
+    pdf.text("STUDENT NAME", 60, y + 6);
+  }
+
   async function generatePdf(date) {
     const record = await getFirestoreDocument("attendance", date);
     if (!record) throw new Error("No saved attendance exists for this date.");
@@ -1481,60 +1564,59 @@
     const totalAbsent = record.totalAbsent ?? (Number.isFinite(totalStudents) ? totalStudents - totalPresent : null);
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    const left = 16;
-    const right = 194;
-    let y = 19;
-
-    const heading = () => {
+    const reportDate = record.date || date;
+    const drawPageHeading = () => {
+      drawPdfReportHeader(pdf, "Attendance report", reportDate);
+      drawPdfSummaryCards(pdf, [
+        { label: "TOTAL STUDENTS", value: totalStudents ?? "Not available" },
+        { label: "PRESENT", value: totalPresent },
+        { label: "ABSENT", value: totalAbsent ?? "Not available" }
+      ]);
       pdf.setFont("helvetica", "bold");
-      pdf.setFontSize(15);
-      pdf.text("Udaynagar Mandir BalSabha", 105, y, { align: "center" });
-      y += 8;
+      pdf.setFontSize(8);
+      pdf.setTextColor(...pdfColors.primaryDark);
+      pdf.text("PRESENT STUDENTS", 16, 101);
+      drawAttendancePdfTableHeader(pdf, 104);
+    };
+    drawPageHeading();
+    let y = 118;
+    for (const [index, student] of presentStudents.entries()) {
       pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(10);
-      pdf.text("Attendance record", 105, y, { align: "center" });
-      y += 9;
-    };
-    const ensureSpace = amount => {
-      if (y + amount > 276) {
+      pdf.setFontSize(9);
+      const nameLines = pdf.splitTextToSize(String(student.name || ""), 129);
+      const rowHeight = Math.max(9, nameLines.length * 4.5 + 3);
+      if (y + rowHeight > 276) {
         pdf.addPage();
-        y = 18;
-        heading();
+        drawPageHeading();
+        y = 118;
       }
-    };
-    heading();
+      if (index % 2 === 0) {
+        pdf.setFillColor(...pdfColors.pageTint);
+        pdf.rect(16, y - 4, 178, rowHeight, "F");
+      }
+      pdf.setTextColor(...pdfColors.muted);
+      pdf.text(String(index + 1), 20, y + 1);
+      pdf.setTextColor(...pdfColors.text);
+      pdf.text(String(student.rollNumber ?? "Not available"), 39, y + 1);
+      pdf.text(nameLines, 60, y + 1);
+      pdf.setDrawColor(...pdfColors.border);
+      pdf.line(16, y + rowHeight - 4, 194, y + rowHeight - 4);
+      y += rowHeight;
+    }
+    drawPdfFooter(pdf, reportDate);
+    pdf.save(`Attendance-${reportDate}.pdf`);
+  }
+
+  function drawGamePdfSectionTitle(pdf, index, game, y) {
     pdf.setFont("helvetica", "bold");
     pdf.setFontSize(11);
-    pdf.text(`Date: ${record.date}`, left, y);
-    y += 7;
-    pdf.setFont("helvetica", "normal");
-    pdf.text(`Total students: ${totalStudents ?? "Not available in legacy record"}`, left, y);
-    pdf.text(`Present: ${totalPresent}`, 94, y);
-    pdf.text(`Absent: ${totalAbsent ?? "Not available"}`, 145, y);
-    y += 9;
-    pdf.setFont("helvetica", "bold");
-    pdf.text("No.", left, y);
-    pdf.text("Roll", left + 18, y);
-    pdf.text("Student name", left + 44, y);
-    y += 3;
-    pdf.line(left, y, right, y);
-    y += 6;
-    pdf.setFont("helvetica", "normal");
-    for (const [index, student] of presentStudents.entries()) {
-      ensureSpace(7);
-      pdf.text(String(index + 1), left, y);
-      pdf.text(String(student.rollNumber ?? "—"), left + 18, y);
-      pdf.text(String(student.name || ""), left + 44, y);
-      y += 7;
-    }
-    const pageCount = pdf.getNumberOfPages();
-    for (let page = 1; page <= pageCount; page++) {
-      pdf.setPage(page);
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(8);
-      pdf.text(`${record.date} · ${page}/${pageCount}`, 105, 289, { align: "center" });
-    }
-    pdf.save(`Attendance-${record.date}.pdf`);
+    const lines = pdf.splitTextToSize(`${index + 1}. ${game.name || "Game"}`, 164);
+    const height = Math.max(10, lines.length * 5 + 4);
+    pdf.setFillColor(...pdfColors.soft);
+    pdf.roundedRect(16, y, 178, height, 2, 2, "F");
+    pdf.setTextColor(...pdfColors.primaryDark);
+    pdf.text(lines, 20, y + 6);
+    return height;
   }
 
   async function generateGamePdf(date) {
@@ -1544,71 +1626,80 @@
     if (!datedGames.length) throw new Error("No saved game records exist for this date.");
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    const left = 18;
-    const right = 192;
-    let y = 20;
+    const winnerCount = datedGames.reduce((count, game) => count + (game.winners || []).length, 0);
+    const drawPageHeading = () => {
+      drawPdfReportHeader(pdf, "Sabha game winners", date);
+      drawPdfSummaryCards(pdf, [
+        { label: "GAMES RECORDED", value: datedGames.length },
+        { label: "WINNERS", value: winnerCount },
+        { label: "REMARKS", value: datedGames.filter(game => game.remarks).length }
+      ]);
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...pdfColors.primaryDark);
+      pdf.text("GAME RESULTS", 16, 101);
+    };
+    drawPageHeading();
+    let y = 106;
+    const startContinuationPage = () => {
+      pdf.addPage();
+      drawPageHeading();
+      y = 106;
+    };
 
-    const heading = () => {
-      pdf.setFont("helvetica", "bold");
-      pdf.setFontSize(16);
-      pdf.text("Udaynagar Mandir BalSabha", 105, y, { align: "center" });
-      y += 8;
-      pdf.setFontSize(12);
-      pdf.text("Sabha Game Winners", 105, y, { align: "center" });
-      y += 8;
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(10);
-      pdf.text(`Sabha date: ${date}`, 105, y, { align: "center" });
-      y += 11;
-    };
-    const ensureSpace = amount => {
-      if (y + amount > 276) {
-        pdf.addPage();
-        y = 18;
-        heading();
-      }
-    };
-    heading();
     for (const [index, game] of datedGames.entries()) {
-      ensureSpace(20);
       pdf.setFont("helvetica", "bold");
-      pdf.setFontSize(12);
-      const gameName = pdf.splitTextToSize(`${index + 1}. ${game.name || "Game"}`, right - left);
-      pdf.text(gameName, left, y);
-      y += gameName.length * 6 + 2;
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(10);
+      pdf.setFontSize(11);
+      const titleLines = pdf.splitTextToSize(`${index + 1}. ${game.name || "Game"}`, 164);
+      const titleHeight = Math.max(10, titleLines.length * 5 + 4);
+      if (y + titleHeight > 276) startContinuationPage();
+      y += drawGamePdfSectionTitle(pdf, index, game, y) + 2;
       const winners = game.winners || [];
-      for (const winner of winners) {
-        const rank = game.position ? ` · ${game.position}` : "";
-        const winnerLines = pdf.splitTextToSize(`${winner.name || "Unknown student"}${rank}`, right - left - 6);
-        ensureSpace(winnerLines.length * 5 + 2);
-        pdf.text(winnerLines, left + 6, y);
-        y += winnerLines.length * 5 + 1;
-      }
       if (!winners.length) {
-        ensureSpace(7);
-        pdf.text("No winners recorded", left + 6, y);
-        y += 6;
+        if (y + 8 > 276) startContinuationPage();
+        pdf.setFont("helvetica", "italic");
+        pdf.setFontSize(9);
+        pdf.setTextColor(...pdfColors.muted);
+        pdf.text("No winners recorded", 22, y + 4);
+        y += 8;
+      }
+      for (const winner of winners) {
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(9);
+        const winnerText = `${winner.name || "Unknown student"}${game.position ? `  |  ${game.position}` : ""}`;
+        const winnerLines = pdf.splitTextToSize(winnerText, 158);
+        const rowHeight = Math.max(8, winnerLines.length * 4.5 + 3);
+        if (y + rowHeight > 276) {
+          startContinuationPage();
+          y += drawGamePdfSectionTitle(pdf, index, game, y) + 2;
+        }
+        pdf.setFillColor(...pdfColors.pageTint);
+        pdf.roundedRect(19, y, 175, rowHeight, 1.5, 1.5, "F");
+        pdf.setFillColor(...pdfColors.primary);
+        pdf.circle(24, y + rowHeight / 2, 1.2, "F");
+        pdf.setTextColor(...pdfColors.text);
+        pdf.text(winnerLines, 29, y + 5);
+        y += rowHeight + 1;
       }
       if (game.remarks) {
-        const remarks = pdf.splitTextToSize(`Remarks: ${game.remarks}`, right - left - 6);
-        ensureSpace(remarks.length * 5 + 2);
-        pdf.text(remarks, left + 6, y);
-        y += remarks.length * 5 + 2;
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(8);
+        const remarkLines = pdf.splitTextToSize(`REMARKS  ${game.remarks}`, 168);
+        const remarkHeight = remarkLines.length * 4 + 4;
+        if (y + remarkHeight > 276) {
+          startContinuationPage();
+          y += drawGamePdfSectionTitle(pdf, index, game, y) + 2;
+        }
+        pdf.setTextColor(...pdfColors.muted);
+        pdf.text(remarkLines, 22, y + 3);
+        y += remarkHeight;
       }
       y += 4;
-      pdf.setDrawColor(220, 228, 224);
-      pdf.line(left, y, right, y);
-      y += 7;
+      pdf.setDrawColor(...pdfColors.border);
+      pdf.line(16, y, 194, y);
+      y += 6;
     }
-    const pageCount = pdf.getNumberOfPages();
-    for (let page = 1; page <= pageCount; page++) {
-      pdf.setPage(page);
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(8);
-      pdf.text(`${date} · ${page}/${pageCount}`, 105, 289, { align: "center" });
-    }
+    drawPdfFooter(pdf, date);
     pdf.save(`Sabha-Game-Winners-${date}.pdf`);
   }
 

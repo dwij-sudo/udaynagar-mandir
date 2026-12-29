@@ -43,7 +43,7 @@ GitHub Pages hosts only the website. Firestore remains stored in the Firebase pr
 
 Only the Hiren and Dwij Firebase Authentication UID documents in `authorisedUsers` are accepted. Authentication and Firestore rules both enforce access. Do not add an account registration page.
 
-Attendance is saved to Firestore by date and produces an attendance-only PDF. Game Winners is a separate page backed by the shared `games` collection. Add one or more games with searchable student winners, optional rank and remarks, then choose **Save Game Records** to publish all pending additions, edits, and deletions together. Saved game records are grouped by Sabha date, can be edited or deleted, and each date has its own game-winners-only PDF.
+Attendance is saved to Firestore by date and produces an attendance-only PDF. Game Winners is a separate page backed by the shared `games` collection. Add one or more games with searchable student winners, optional rank and remarks, then choose **Save Game Records** to publish all pending additions, edits, and deletions together. Saved game records are grouped by Sabha date, can be edited or deleted, and each date has its own game-winners-only PDF. Both PDF exports use the portal's warm rust-and-rose theme, session summary cards, structured record sections, and page-numbered footers.
 
 New attendance records contain a full snapshot of each student's ID, name, roll number, and present/absent status. Revisions are checked in a Firestore transaction so a stale edit cannot silently replace a newer one. Older records remain readable; records created before full snapshots can only show the data they originally stored.
 
