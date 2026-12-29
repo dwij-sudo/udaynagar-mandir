@@ -366,7 +366,6 @@
       setLoginPending(false);
       showView("dashboard");
       startListeners();
-      seedStudents().catch(error => reportError("Could not initialize the student register", error));
     } catch (error) {
       if (recoverFirestoreClient(error)) return;
       initializingUid = null;
@@ -383,36 +382,6 @@
         console.error("Session initialization failed", error);
       }
     }
-  }
-
-  async function seedStudents() {
-    const marker = await getFirestoreDocument("meta", "initialSeed");
-    if (marker) return;
-    const existing = await queryFirestoreCollection("students");
-    const rolls = new Set(existing.map(student => Number(student.rollNumber)));
-    const existingIds = new Set(existing.map(student => student.id));
-    await db.runTransaction(async transaction => {
-      const markerRef = db.collection("meta").doc("initialSeed");
-      const currentMarker = await transaction.get(markerRef);
-      if (currentMarker.exists) return;
-      INITIAL_STUDENTS.forEach((name, index) => {
-        const rollNumber = index + 1;
-        if (rolls.has(rollNumber)) return;
-        const suggestedId = String(rollNumber).padStart(3, "0");
-        const id = existingIds.has(suggestedId) ? db.collection("students").doc().id : suggestedId;
-        transaction.set(db.collection("students").doc(id), {
-          rollNumber,
-          name,
-          active: true,
-          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
-      });
-      transaction.set(markerRef, {
-        seeded: true,
-        seededAt: firebase.firestore.FieldValue.serverTimestamp()
-      });
-    });
   }
 
   function startListeners() {
