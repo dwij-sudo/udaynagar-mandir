@@ -247,24 +247,28 @@
     if (!authReady) return;
     $("loginError").textContent = "";
     $("retryConnectionButton").classList.add("hidden");
-    clearFieldError("loginEmail", "loginEmailError");
-    clearFieldError("loginPassword", "loginPasswordError");
+    $("loginEmail").removeAttribute("aria-invalid");
+    $("loginPassword").removeAttribute("aria-invalid");
     const email = $("loginEmail").value.trim();
     const password = $("loginPassword").value;
-    const invalidFields = [];
-    if (!email) {
-      showFieldError("loginEmail", "loginEmailError", "Enter your email address.");
-      invalidFields.push("loginEmail");
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      showFieldError("loginEmail", "loginEmailError", "Enter a valid email address.");
-      invalidFields.push("loginEmail");
-    }
-    if (!password) {
-      showFieldError("loginPassword", "loginPasswordError", "Enter your password.");
-      invalidFields.push("loginPassword");
-    }
-    if (invalidFields.length) {
-      focusFirstInvalid(invalidFields);
+    const emailMissing = !email;
+    const emailInvalid = !emailMissing && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    const passwordMissing = !password;
+    if (emailMissing || emailInvalid || passwordMissing) {
+      if (emailMissing || emailInvalid) $("loginEmail").setAttribute("aria-invalid", "true");
+      if (passwordMissing) $("loginPassword").setAttribute("aria-invalid", "true");
+      let validationMessage = "Enter your password.";
+      if (emailMissing && passwordMissing) {
+        validationMessage = "Enter your email and password to sign in.";
+      } else if (emailMissing) {
+        validationMessage = "Enter your email address.";
+      } else if (emailInvalid) {
+        validationMessage = passwordMissing
+          ? "Enter a valid email address and your password."
+          : "Enter a valid email address.";
+      }
+      $("loginError").textContent = validationMessage;
+      focusFirstInvalid([emailMissing || emailInvalid ? "loginEmail" : "loginPassword"]);
       return;
     }
     setLoginPending(true, "Signing in to your account…", "Signing in…");
@@ -279,8 +283,14 @@
       setLoginPending(false);
     }
   });
-  $("loginEmail").addEventListener("input", () => clearFieldError("loginEmail", "loginEmailError"));
-  $("loginPassword").addEventListener("input", () => clearFieldError("loginPassword", "loginPasswordError"));
+  $("loginEmail").addEventListener("input", () => {
+    $("loginEmail").removeAttribute("aria-invalid");
+    $("loginError").textContent = "";
+  });
+  $("loginPassword").addEventListener("input", () => {
+    $("loginPassword").removeAttribute("aria-invalid");
+    $("loginError").textContent = "";
+  });
   $("topLogoutButton").addEventListener("click", () => {
     if (gameSaving) {
       reportInfo("Wait for game records to finish saving.");

@@ -74,6 +74,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 }
 .login-card h1 { margin: 0; font-size: 23px; line-height: 1.25; }
 .login-card > p { margin: 8px 0 22px; }
+.login-card > #loginError {
+  min-height: 0;
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.login-card > #loginError:empty { display: none; }
 .login-card label, dialog label {
   display: block;
   margin: 14px 0;

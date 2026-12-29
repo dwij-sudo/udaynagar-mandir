@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#973311">
   <meta name="description" content="Shared attendance and Sabha game winner records for Udaynagar Mandir BalSabha.">
   <title>Udaynagar Mandir BalSabha</title>
-  <link rel="icon" href="favicon.png" type="image/png" sizes="48x48">
+  <link rel="icon" href="favicon.png?v=2" type="image/png" sizes="48x48">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -22,12 +22,10 @@
         <h1>Udaynagar Mandir BalSabha</h1>
         <p class="muted">Attendance and student register</p>
         <label>Email
-          <input id="loginEmail" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" aria-required="true" aria-describedby="loginEmailError">
-          <span id="loginEmailError" class="field-error" aria-live="polite"></span>
+          <input id="loginEmail" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" aria-required="true" aria-describedby="loginError">
         </label>
         <label>Password
-          <input id="loginPassword" type="password" autocomplete="current-password" aria-required="true" aria-describedby="loginPasswordError">
-          <span id="loginPasswordError" class="field-error" aria-live="polite"></span>
+          <input id="loginPassword" type="password" autocomplete="current-password" aria-required="true" aria-describedby="loginError">
         </label>
         <p id="loginError" class="error" role="alert"></p>
         <p id="loginStatus" class="login-status" role="status" aria-live="polite"></p>
